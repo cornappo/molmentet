@@ -39,9 +39,10 @@
             <div class="controls-content">
                 <!-- Modalità di viaggio -->
                 <div id="travel-modes" class="travel-modes-container">
-                    <button class="travel-mode-btn active" onclick="setTravelMode('DRIVING', this)" title="Auto"><span class="material-icons">directions_car</span></button>
-                    <button class="travel-mode-btn" onclick="setTravelMode('WALKING', this)" title="A piedi"><span class="material-icons">directions_walk</span></button>
-                    <button class="travel-mode-btn" onclick="setTravelMode('BICYCLING', this)" title="In bicicletta" style="display:none;"></button>
+                    <button class="travel-mode-btn active" data-mode="DRIVING" onclick="setTravelMode('DRIVING', this)" title="Auto"><span class="material-icons">directions_car</span></button>
+                    <button class="travel-mode-btn" data-mode="WALKING" onclick="setTravelMode('WALKING', this)" title="A piedi"><span class="material-icons">directions_walk</span></button>
+                    <!-- La bici c'è solo con il percorso OpenStreetMap -->
+                    <button class="travel-mode-btn" data-mode="BICYCLING" onclick="setTravelMode('BICYCLING', this)" title="In bicicletta" style="display:none;"><span class="material-icons">directions_bike</span></button>
                 </div>
                 <input type="hidden" id="travel-mode" value="DRIVING">
 
@@ -75,7 +76,7 @@
                     <button class="secondary-btn" onclick="mostraPulsanteCalcola()">Modifica</button>
                 </div>
 
-                <!-- Fonte delle foto della strada -->
+                <!-- Sistema usato: foto della strada e calcolo del percorso (si scelgono separatamente) -->
                 <div class="foto-box" id="foto-box">
                     <div class="foto-box-title">Foto della strada</div>
                     <div class="seg">
@@ -88,6 +89,13 @@
                         <button class="secondary-btn" onclick="salvaTokenMapillary()">Salva</button>
                     </div>
                     <div class="foto-nota" id="foto-nota"></div>
+
+                    <div class="foto-box-title foto-box-title2">Calcolo del percorso</div>
+                    <div class="seg">
+                        <button id="perc-google" class="seg-btn attivo" onclick="impostaMotorePercorso('google')">Google</button>
+                        <button id="perc-osm" class="seg-btn" onclick="impostaMotorePercorso('osm')">OpenStreetMap</button>
+                    </div>
+                    <div class="foto-nota" id="percorso-nota"></div>
                     <div class="foto-nota" id="uso-oggi"></div>
                 </div>
 
@@ -143,6 +151,23 @@
             <button class="primary-btn" onclick="chiudiHint()">Ho capito</button>
         </div>
 
+    </div>
+
+    <!-- Schermata iniziale: scelta del sistema (si vede la prima volta, poi si cambia dal pannello) -->
+    <div id="scelta-fonte" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="scelta-titolo">
+        <div class="scelta-box">
+            <h2 id="scelta-titolo">Con che sistema vuoi navigare?</h2>
+            <p class="scelta-sub">Scegli da dove vengono le foto della strada e il percorso.</p>
+            <button class="scelta-card" onclick="sceglieSistemaIniziale('google')">
+                <span class="scelta-titolo">Google</span>
+                <span class="scelta-testo">Foto Street View e percorsi Google. Copertura molto completa. Conta nei limiti giornalieri.</span>
+            </button>
+            <button class="scelta-card" onclick="sceglieSistemaIniziale('mapillary')">
+                <span class="scelta-titolo">Mapillary + OpenStreetMap</span>
+                <span class="scelta-testo">Foto libere Mapillary e percorsi OpenStreetMap, anche in bici e su stradine. Gratis, ma le foto sono meno complete.</span>
+            </button>
+            <p class="scelta-nota">Puoi cambiare foto e percorso quando vuoi dal riquadro «Foto della strada».</p>
+        </div>
     </div>
 
     <div id="toast" role="status" aria-live="polite"></div>

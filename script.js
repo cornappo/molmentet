@@ -22,6 +22,14 @@ let fonteFoto = 'google';
 let fotoVisibile = 'google';     // cosa si vede in questo momento
 let fallbackGoogle = true;       // se Mapillary non ha foto, usa Google
 let tokenBoxAperto = false;
+let vorreiMapillary = false;     // scelto all'inizio ma il token non c'era ancora
+
+// Calcolo del percorso: 'google' (Directions) oppure 'osm' (OpenStreetMap). Si sceglie a parte dalle foto.
+let motorePercorso = 'google';
+let osmPolyline = null;          // linea del percorso OpenStreetMap sulla mappa
+let routeSeq = 0;                // numero dell'ultimo calcolo: i risultati vecchi vengono ignorati
+let percorsoDaGPX = false;       // il percorso viene da un file GPX: non si ricalcola da solo
+let posDopoRicalcolo = null;     // dove tenere la foto se si ricalcola solo per cambio di sistema
 
 // Telefono
 const MOBILE_MQ = window.matchMedia('(max-width: 800px)');
@@ -51,7 +59,10 @@ const LIMITI = {
     panorami:     { giorno: 120, mese: 900, attesaMs: 400,  nome: 'foto Google Street View' },
     percorsi:     { giorno: 60,  mese: 600, attesaMs: 2000, nome: 'percorsi calcolati' },
     geocodifiche: { giorno: 60,  mese: 600, attesaMs: 800,  nome: 'indirizzi cercati dalla mappa' },
-    anteprime:    { giorno: 40,  mese: 300, attesaMs: 1500, nome: 'anteprime Google' }
+    anteprime:    { giorno: 40,  mese: 300, attesaMs: 1500, nome: 'anteprime Google' },
+    // Servizi gratuiti: limiti larghi, servono solo a non abusarne
+    osm:          { giorno: 200, mese: 3000, attesaMs: 1500, nome: 'percorsi OpenStreetMap' },
+    mapillary:    { giorno: 6000, mese: 60000, attesaMs: 0, nome: 'richieste a Mapillary' }
 };
 let utenteId = 'anonimo';
 const ultimoUso = {};
@@ -281,18 +292,46 @@ function handleCredentialResponse(response) {
         }
         applicaVista();
 
-        // Preferenze foto salvate su questo dispositivo
+        // Preferenze salvate su questo dispositivo: foto e percorso si scelgono separatamente
         fonteFoto = lsGet('molmentet_fonte') === 'mapillary' ? 'mapillary' : 'google';
+        motorePercorso = lsGet('molmentet_percorso') === 'osm' ? 'osm' : 'google';
         fallbackGoogle = lsGet('molmentet_fallback') !== '0';
         document.getElementById('chk-fallback').checked = fallbackGoogle;
         aggiornaUso();
 
-        // Avvia il caricamento di Google Maps solo dopo il login autorizzato
-        inizializzaConfigurazioneMaps();
+        // La prima volta si sceglie il sistema; Google Maps parte dopo la scelta (e solo dopo il login autorizzato)
+        if (lsGet('molmentet_scelta_fatta')) {
+            inizializzaConfigurazioneMaps();
+        } else {
+            mostraSceltaIniziale();
+        }
     } catch (e) {
         console.error("Errore decodifica token", e);
         document.getElementById("login-error").innerText = "Errore durante l'autenticazione.";
     }
+}
+
+/* ===== Schermata iniziale: Google oppure Mapillary + OpenStreetMap ===== */
+function mostraSceltaIniziale() {
+    const el = document.getElementById('scelta-fonte');
+    if (el) el.style.display = 'flex';
+}
+
+function sceglieSistemaIniziale(sistema) {
+    if (sistema === 'mapillary') {
+        fonteFoto = 'mapillary';
+        motorePercorso = 'osm';
+    } else {
+        fonteFoto = 'google';
+        motorePercorso = 'google';
+    }
+    lsSet('molmentet_fonte', fonteFoto);
+    lsSet('molmentet_percorso', motorePercorso);
+    lsSet('molmentet_scelta_fatta', '1');
+    const el = document.getElementById('scelta-fonte');
+    if (el) el.style.display = 'none';
+    aggiornaUIFoto();
+    inizializzaConfigurazioneMaps();
 }
 
 function eseguiLogout() {
@@ -309,6 +348,7 @@ function inizializzaConfigurazioneMaps() {
     fetch('/api/config')
         .then(res => res.json())
         .then(data => {
+            if (!data || !data.apiKey) throw new Error('chiave Google mancante');
             mapsKey = data.apiKey;
             if (data.mapillaryToken) {
                 mlyToken = data.mapillaryToken;
@@ -316,7 +356,8 @@ function inizializzaConfigurazioneMaps() {
             } else {
                 mlyToken = lsGet('molmentet_mly_token') || null;
             }
-            if (fonteFoto === 'mapillary' && !mlyToken) fonteFoto = 'google';
+            // Scelto Mapillary ma senza token: si parte con Google e poi si chiede il token
+            if (fonteFoto === 'mapillary' && !mlyToken) { fonteFoto = 'google'; vorreiMapillary = true; }
             fotoVisibile = fonteFoto;
             aggiornaUIFoto();
 
@@ -456,6 +497,10 @@ function initMap() {
     if (destInput && !destInput.value) destInput.value = "Nimis";
 
     calcolaPercorso();
+    if (vorreiMapillary) {
+        vorreiMapillary = false;
+        impostaFonteFoto('mapillary');   // senza token apre il campo per incollarlo
+    }
     log("Mappa e servizi inizializzati con successo.");
 }
 
@@ -593,8 +638,52 @@ function aggiornaUIFoto() {
         else if (mlyToken) nota.textContent = 'Le foto Google contano nel limite giornaliero. Mapillary è gratis.';
         else nota.textContent = 'Per usare Mapillary serve il token gratuito (vedi sotto dopo aver toccato «Mapillary»).';
     }
+    // Calcolo del percorso: interruttore, nota e tasto bici (c'è solo con OpenStreetMap)
+    const pg = document.getElementById('perc-google');
+    const po = document.getElementById('perc-osm');
+    if (pg) pg.classList.toggle('attivo', motorePercorso === 'google');
+    if (po) po.classList.toggle('attivo', motorePercorso === 'osm');
+    const notaP = document.getElementById('percorso-nota');
+    if (notaP) {
+        notaP.textContent = motorePercorso === 'osm'
+            ? 'Percorso OpenStreetMap: segue anche stradine, piste ciclabili e sentieri. © collaboratori OpenStreetMap. Gratis.'
+            : 'Percorso Google: conta nel limite giornaliero dei percorsi.';
+    }
+    const bici = document.querySelector('.travel-mode-btn[data-mode="BICYCLING"]');
+    if (bici) bici.style.display = motorePercorso === 'osm' ? '' : 'none';
     aggiornaChip();
     aggiornaUso();
+}
+
+// Cambia il sistema di calcolo del percorso (Google oppure OpenStreetMap) e, se c'è già un percorso, lo rifà.
+function impostaMotorePercorso(m, opz) {
+    opz = opz || {};
+    if (m !== 'google' && m !== 'osm') return;
+    if (m === motorePercorso && !opz.forza) return;
+    motorePercorso = m;
+    lsSet('molmentet_percorso', m);
+    // La bici esiste solo con OpenStreetMap: tornando a Google si passa all'auto
+    if (m === 'google' && document.getElementById('travel-mode').value === 'BICYCLING') {
+        impostaModoViaggioUI('DRIVING');
+    }
+    aggiornaUIFoto();
+    mostraMessaggio(m === 'osm' ? 'Percorso: OpenStreetMap' : 'Percorso: Google', 2500);
+    if (map) ricalcolaPercorsoMantenendoPosizione();
+}
+
+function impostaModoViaggioUI(mode) {
+    document.getElementById('travel-mode').value = mode;
+    document.querySelectorAll('.travel-mode-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-mode') === mode));
+}
+
+function ricalcolaPercorsoMantenendoPosizione() {
+    if (percorsoDaGPX) return;
+    const o = document.getElementById('origin-input').value.trim();
+    const d = document.getElementById('destination-input').value.trim();
+    if (!o || !d) return;
+    const p = posizioneCorrente();
+    posDopoRicalcolo = p ? { p: p, t: Date.now() } : null;
+    calcolaPercorso();
 }
 
 function posizioneCorrente() {
@@ -656,6 +745,7 @@ function salvaTokenMapillary() {
     campo.value = '';
     tokenBoxAperto = false;
     if (mlyViewer) { try { mlyViewer.remove(); } catch (e) { /* ignorato */ } mlyViewer = null; mlyImmagineId = null; }
+    mlySequenza = null;
     mlyCache.clear();
     impostaFonteFoto('mapillary', { forza: true });
 }
@@ -667,6 +757,7 @@ let mlyCaricando = null;
 let mlyTimer = null;
 let mlySeq = 0;
 let mlyUltimoTarget = null;
+let mlySequenza = null;           // sequenza della foto in vista: si preferisce restare lì
 const mlyCache = new Map();
 
 function distanzaM(lat1, lng1, lat2, lng2) {
@@ -700,54 +791,74 @@ function caricaMapillaryJS() {
     return mlyCaricando;
 }
 
-// Cerca le foto Mapillary attorno a un punto (circa 55 m) e sceglie la migliore.
-async function cercaImmagineMapillary(lat, lng, heading) {
-    if (!mlyToken) throw { userMsg: 'Manca il token Mapillary.' };
-    const chiave = lat.toFixed(4) + ',' + lng.toFixed(4);
-    let lista = mlyCache.get(chiave);
-    if (!lista) {
-        const d = 0.0005;
-        const dLng = d / Math.cos(lat * Math.PI / 180);
-        const bbox = [lng - dLng, lat - d, lng + dLng, lat + d].map(n => n.toFixed(6)).join(',');
-        const url = 'https://graph.mapillary.com/images?access_token=' + encodeURIComponent(mlyToken)
-            + '&fields=id,geometry,computed_geometry,compass_angle,is_pano,captured_at,thumb_256_url'
-            + '&bbox=' + bbox + '&limit=60';
-        let r;
-        try {
-            r = await fetch(url);
-        } catch (e) {
-            throw { userMsg: 'Mapillary non risponde: controlla la connessione.' };
-        }
-        if (r.status === 400 || r.status === 401 || r.status === 403) {
-            if (!mlyTokenDalServer) { lsSet('molmentet_mly_token', ''); mlyToken = null; }
-            aggiornaUIFoto();
-            throw { userMsg: 'Il token Mapillary non è valido.', tokenKo: true };
-        }
-        if (r.status === 429) throw { userMsg: 'Troppe richieste a Mapillary: riprova tra poco.' };
-        if (!r.ok) throw { userMsg: 'Mapillary ha risposto con un errore (' + r.status + ').' };
-        const json = await r.json();
-        lista = (json && json.data) || [];
-        if (mlyCache.size > 300) mlyCache.clear();
-        mlyCache.set(chiave, lista);
-    }
+// Elenco delle foto Mapillary in un riquadro attorno al punto ('d' = mezza larghezza in gradi di latitudine).
+async function elencoMapillary(lat, lng, d, limite) {
+    const chiave = d + '|' + lat.toFixed(4) + ',' + lng.toFixed(4);
+    const inCache = mlyCache.get(chiave);
+    if (inCache) return inCache;
+    if (consumaUso('mapillary', { attesaMs: 0 }) !== 'ok') throw { userMsg: 'Limite delle richieste a Mapillary raggiunto.' };
 
+    const dLng = d / Math.cos(lat * Math.PI / 180);
+    const bbox = [lng - dLng, lat - d, lng + dLng, lat + d].map(n => n.toFixed(6)).join(',');
+    const url = 'https://graph.mapillary.com/images?access_token=' + encodeURIComponent(mlyToken)
+        + '&fields=id,geometry,computed_geometry,compass_angle,is_pano,captured_at,thumb_256_url,sequence'
+        + '&bbox=' + bbox + '&limit=' + limite;
+    let r;
+    try {
+        r = await fetch(url);
+    } catch (e) {
+        throw { userMsg: 'Mapillary non risponde: controlla la connessione.' };
+    }
+    if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // Il codice 100 di Facebook/Meta vuol dire «richiesta non valida», non «token sbagliato»
+        let codice = null;
+        try { const j = await r.clone().json(); codice = j && j.error && j.error.code; } catch (e) { /* ignorato */ }
+        if (r.status === 400 && codice === 100) throw { userMsg: 'Mapillary ha rifiutato la richiesta.' };
+        if (!mlyTokenDalServer) { lsSet('molmentet_mly_token', ''); mlyToken = null; }
+        aggiornaUIFoto();
+        throw { userMsg: 'Il token Mapillary non è valido.', tokenKo: true };
+    }
+    if (r.status === 429) throw { userMsg: 'Troppe richieste a Mapillary: riprova tra poco.' };
+    if (!r.ok) throw { userMsg: 'Mapillary ha risposto con un errore (' + r.status + ').' };
+    const json = await r.json();
+    const lista = (json && json.data) || [];
+    if (mlyCache.size > 300) mlyCache.clear();
+    mlyCache.set(chiave, lista);
+    return lista;
+}
+
+// Sceglie la foto migliore entro 'maxDist' metri. Conta la distanza, per le foto non a 360° anche
+// la direzione, e si preferisce la stessa sequenza della foto già in vista (stessa fotocamera e luce).
+function sceltaMigliore(lista, lat, lng, heading, maxDist) {
     let migliore = null, punteggio = Infinity;
     for (const f of lista) {
         const g = f.computed_geometry || f.geometry;
         if (!g || !g.coordinates) continue;
         const flng = g.coordinates[0], flat = g.coordinates[1];
         const dist = distanzaM(lat, lng, flat, flng);
-        if (dist > 60) continue;
+        if (dist > maxDist) continue;
         let p = dist;
         if (heading != null && !f.is_pano && f.compass_angle != null) {
             p += diffAngolo(f.compass_angle, heading) / 180 * 25;
         }
+        if (mlySequenza && f.sequence && f.sequence !== mlySequenza) p += 20;
         if (p < punteggio) {
             punteggio = p;
-            migliore = { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null };
+            migliore = { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null, sequenza: f.sequence || null, distanza: dist };
         }
     }
     return migliore;
+}
+
+// Cerca la foto Mapillary giusta per un punto. Se attorno (circa 55 m) non c'è nulla, «stira» la foto
+// più vicina fino a circa 150 m, come fa Street View tra una foto e l'altra.
+async function cercaImmagineMapillary(lat, lng, heading) {
+    if (!mlyToken) throw { userMsg: 'Manca il token Mapillary.' };
+    let img = sceltaMigliore(await elencoMapillary(lat, lng, 0.0005, 60), lat, lng, heading, 60);
+    if (img) return img;
+    img = sceltaMigliore(await elencoMapillary(lat, lng, 0.0014, 200), lat, lng, heading, 150);
+    if (img) img.lontana = true;
+    return img;
 }
 
 // Direzione di marcia del percorso nel punto dato (gradi 0-360), se c'è un percorso.
@@ -787,7 +898,9 @@ async function eseguiMapillaryVaA(latLng) {
         try {
             await mostraImmagineMapillary(img, heading);
             if (mio !== mlySeq) return;
-            nascondiMessaggioFoto();
+            mlySequenza = img.sequenza || null;
+            if (img.lontana) mostraMessaggioFoto('Foto più vicina: a circa ' + Math.round(img.distanza) + ' m.');
+            else nascondiMessaggioFoto();
             gestisciPosizione(latLng, 'mapillary');
             return;
         } catch (e) {
@@ -1059,6 +1172,7 @@ function setupAutocomplete(inputId, checkId) {
             input.style.borderColor = "#137333";
             input.style.backgroundColor = "#e6f4ea";
             if (check) check.style.display = "block";
+            memorizzaPunto(input, place.geometry.location.lat(), place.geometry.location.lng());
             aggiungiMarkerVerde(place.geometry.location, input.value);
             calcolaPercorso();
         } else {
@@ -1150,6 +1264,7 @@ function aggiungiTappaIntermedia(valore = "") {
         check.style.display = "block";
     }
     setupAutocomplete(uniqueId, `check-${uniqueId}`);
+    return input;
 }
 
 function aggiungiTappaDaClick(latLng) {
@@ -1157,7 +1272,8 @@ function aggiungiTappaDaClick(latLng) {
     const geocoder = new google.maps.Geocoder();
     geocoder.geocode({ location: latLng }, (results, status) => {
         if (status === "OK" && results[0]) {
-            aggiungiTappaIntermedia(results[0].formatted_address);
+            const campo = aggiungiTappaIntermedia(results[0].formatted_address);
+            if (campo) memorizzaPunto(campo, latLng.lat(), latLng.lng());
             aggiungiMarkerVerde(latLng, results[0].formatted_address);
             calcolaPercorso();
         } else {
@@ -1186,8 +1302,16 @@ function calcolaPercorso(chiudiSidebar) {
         return;
     }
 
+    // Il sistema scelto decide chi calcola il tracciato
+    if (motorePercorso === 'osm') calcolaPercorsoOSM(chiudiSidebar);
+    else calcolaPercorsoGoogle(origin, destination, chiudiSidebar);
+}
+
+function calcolaPercorsoGoogle(origin, destination, chiudiSidebar) {
     if (consumaUso('percorsi', { avvisaAttesa: true }) !== 'ok') return;
 
+    const mio = ++routeSeq;
+    percorsoDaGPX = false;
     allowFreeMovement = false;
     fermaRiproduzione();
     currentPathIndex = 0;
@@ -1205,36 +1329,21 @@ function calcolaPercorso(chiudiSidebar) {
         origin: origin,
         destination: destination,
         waypoints: waypoints,
-        travelMode: google.maps.TravelMode[mode],
+        travelMode: google.maps.TravelMode[mode === 'BICYCLING' ? 'DRIVING' : mode],
         provideRouteAlternatives: false
     };
 
     directionsService.route(request, (result, status) => {
+        if (mio !== routeSeq) return;   // nel frattempo è partito un calcolo più recente
         if (status == "OK") {
+            if (osmPolyline) osmPolyline.setMap(null);
             directionsRenderer.setMap(map);
             directionsRenderer.setDirections(result);
-            currentRoutePath = result.routes[0].overview_path;
-            disegnaFrecceDirezione(currentRoutePath);
 
             const route = result.routes[0];
             let distanzaTotale = 0;
             route.legs.forEach(leg => distanzaTotale += leg.distance.value);
-
-            const km = (distanzaTotale / 1000).toFixed(1);
-            const dislivelloStima = Math.round(distanzaTotale * 0.012);
-
-            document.getElementById("info-distanza").innerText = km + " km";
-            document.getElementById("info-dislivello").innerText = `Dislivello: ~${dislivelloStima}m`;
-
-            document.getElementById("submit-route").style.display = "none";
-            document.getElementById("route-info").style.display = "block";
-            document.getElementById("post-calc-controls").style.display = "flex";
-
-            // Con Mapillary scelto, la prima volta si mostra la foto all'inizio del percorso
-            if (fonteFoto === 'mapillary' && !mlyImmagineId && currentRoutePath.length > 0) {
-                setFotoPos(currentRoutePath[0], { forza: true });
-            }
-            if (chiudiSidebar === true && isMobile()) impostaSidebar(false);
+            mostraPercorso(route.overview_path, distanzaTotale, chiudiSidebar);
         } else {
             currentRoutePath = [];
             if (status === 'OVER_QUERY_LIMIT') {
@@ -1246,6 +1355,180 @@ function calcolaPercorso(chiudiSidebar) {
             }
         }
     });
+}
+
+// Quello che succede quando un percorso è pronto, da qualunque sistema arrivi.
+function mostraPercorso(path, distanzaTotale, chiudiSidebar) {
+    currentRoutePath = path;
+    disegnaFrecceDirezione(currentRoutePath);
+
+    const km = (distanzaTotale / 1000).toFixed(1);
+    const dislivelloStima = Math.round(distanzaTotale * 0.012);
+
+    document.getElementById("info-distanza").innerText = km + " km";
+    document.getElementById("info-dislivello").innerText = `Dislivello: ~${dislivelloStima}m`;
+
+    document.getElementById("submit-route").style.display = "none";
+    document.getElementById("route-info").style.display = "block";
+    document.getElementById("post-calc-controls").style.display = "flex";
+
+    // Con Mapillary la foto va all'inizio del percorso; se si è solo cambiato sistema, resta dov'era
+    const memo = posDopoRicalcolo;
+    posDopoRicalcolo = null;
+    if (fonteFoto === 'mapillary' && currentRoutePath.length > 0) {
+        let dove = currentRoutePath[0];
+        if (memo && memo.p && Date.now() - memo.t < 30000) {
+            dove = trovaPuntoPiuVicinoSulPercorso(memo.p) || dove;
+        }
+        setFotoPos(dove, { forza: true });
+    }
+    if (chiudiSidebar === true && isMobile()) impostaSidebar(false);
+}
+
+/* ===== Percorso con OpenStreetMap ===== */
+const OSM_SERVER = { DRIVING: 'routed-car', WALKING: 'routed-foot', BICYCLING: 'routed-bike' };
+
+// Coordinate scritte a mano, tipo «46.06, 13.23» (anche quelle messe dall'importazione GPX)
+function leggiCoordinate(testo) {
+    const m = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(testo || '');
+    if (!m) return null;
+    const lat = parseFloat(m[1]), lng = parseFloat(m[2]);
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { lat: lat, lng: lng };
+}
+
+// Ricorda le coordinate di un campo, valide finché il testo non cambia: così non si cerca due volte lo stesso indirizzo.
+function memorizzaPunto(input, lat, lng) {
+    input.dataset.lat = String(lat);
+    input.dataset.lng = String(lng);
+    input.dataset.testo = input.value.trim();
+}
+function datiPunto(input) {
+    return { lat: input.dataset.lat, lng: input.dataset.lng, testo: input.dataset.testo };
+}
+function impostaDatiPunto(input, d) {
+    if (d && d.lat) {
+        input.dataset.lat = d.lat; input.dataset.lng = d.lng; input.dataset.testo = d.testo;
+    } else {
+        delete input.dataset.lat; delete input.dataset.lng; delete input.dataset.testo;
+    }
+}
+
+// Dal testo di un campo alle coordinate (usa Google solo se serve, e conta nel limite).
+function risolviPunto(input) {
+    return new Promise((ok, ko) => {
+        const testo = input.value.trim();
+        if (input.dataset.lat && input.dataset.testo === testo) {
+            ok({ lat: parseFloat(input.dataset.lat), lng: parseFloat(input.dataset.lng) });
+            return;
+        }
+        const c = leggiCoordinate(testo);
+        if (c) { ok(c); return; }
+        if (consumaUso('geocodifiche', { attesaMs: 0 }) !== 'ok') { ko({ avvisato: true }); return; }
+        new google.maps.Geocoder().geocode({ address: testo, region: 'it' }, (results, status) => {
+            if (status === 'OK' && results && results[0]) {
+                const p = results[0].geometry.location;
+                memorizzaPunto(input, p.lat(), p.lng());
+                ok({ lat: p.lat(), lng: p.lng() });
+            } else {
+                ko({ status: status, testo: testo });
+            }
+        });
+    });
+}
+
+// Riporta il tracciato a punti a distanza regolare (circa 'passo' metri): foto e riproduzione scorrono in modo uniforme.
+function ricampionaPercorso(coord, passo) {
+    const out = [{ lat: coord[0][1], lng: coord[0][0] }];
+    let acc = 0;
+    for (let i = 1; i < coord.length; i++) {
+        const lng0 = coord[i - 1][0], lat0 = coord[i - 1][1];
+        const lng1 = coord[i][0], lat1 = coord[i][1];
+        const seg = distanzaM(lat0, lng0, lat1, lng1);
+        if (seg === 0) continue;
+        let pos = 0;
+        while (acc + (seg - pos) >= passo) {
+            pos += passo - acc;
+            const t = pos / seg;
+            out.push({ lat: lat0 + (lat1 - lat0) * t, lng: lng0 + (lng1 - lng0) * t });
+            acc = 0;
+        }
+        acc += seg - pos;
+    }
+    const ult = coord[coord.length - 1];
+    const ultOut = out[out.length - 1];
+    if (distanzaM(ultOut.lat, ultOut.lng, ult[1], ult[0]) > 1) out.push({ lat: ult[1], lng: ult[0] });
+    return out;
+}
+
+async function calcolaPercorsoOSM(chiudiSidebar) {
+    const origine = document.getElementById('origin-input');
+    const destinazione = document.getElementById('destination-input');
+    if (consumaUso('osm', { avvisaAttesa: true }) !== 'ok') return;
+
+    const mio = ++routeSeq;
+    percorsoDaGPX = false;
+    allowFreeMovement = false;
+    fermaRiproduzione();
+    currentPathIndex = 0;
+
+    const mode = document.getElementById('travel-mode').value;
+    const campi = [origine]
+        .concat(Array.from(document.querySelectorAll('.tappa-input')).filter(i => i.value.trim() !== ''))
+        .concat([destinazione]);
+
+    let punti;
+    try {
+        punti = await Promise.all(campi.map(risolviPunto));
+    } catch (e) {
+        if (mio !== routeSeq) return;
+        if (e && e.status === 'OVER_QUERY_LIMIT') avvisaErroreGoogle(e.status, 'indirizzo');
+        else if (!(e && e.avvisato)) mostraMessaggio('Non trovo uno dei luoghi' + (e && e.testo ? ' («' + e.testo + '»)' : '') + ': controlla partenza, tappe e destinazione.', 6000);
+        return;
+    }
+    if (mio !== routeSeq) return;
+
+    const coordUrl = punti.map(p => p.lng.toFixed(6) + ',' + p.lat.toFixed(6)).join(';');
+    const url = 'https://routing.openstreetmap.de/' + (OSM_SERVER[mode] || 'routed-car')
+        + '/route/v1/driving/' + coordUrl + '?overview=full&geometries=geojson&steps=false';
+
+    let json = null;
+    let guasto = false;
+    try {
+        const r = await fetch(url);
+        if (r.ok) json = await r.json();
+        else guasto = true;
+    } catch (e) {
+        guasto = true;
+    }
+    if (mio !== routeSeq) return;
+
+    if (guasto) {
+        // Il servizio non risponde: si ripiega su Google
+        mostraMessaggio('Il servizio di percorsi OpenStreetMap non risponde: uso Google.', 5000);
+        calcolaPercorsoGoogle(origine.value.trim(), destinazione.value.trim(), chiudiSidebar);
+        return;
+    }
+    if (!json || json.code !== 'Ok' || !json.routes || !json.routes[0]) {
+        currentRoutePath = [];
+        mostraMessaggio('OpenStreetMap non trova un percorso tra questi punti. Prova un altro mezzo o sposta un punto.', 6000);
+        return;
+    }
+
+    const rotta = json.routes[0];
+    const coord = rotta.geometry.coordinates;
+    const tutti = coord.map(c => new google.maps.LatLng(c[1], c[0]));
+    const path = ricampionaPercorso(coord, 30).map(p => new google.maps.LatLng(p.lat, p.lng));
+
+    // Disegno: la linea blu come quella di Google, senza i segnaposto di Google
+    if (directionsRenderer) directionsRenderer.setMap(null);
+    if (osmPolyline) osmPolyline.setMap(null);
+    osmPolyline = new google.maps.Polyline({ path: tutti, map: map, strokeColor: '#4285f4', strokeOpacity: 0.9, strokeWeight: 6 });
+    const limiti = new google.maps.LatLngBounds();
+    tutti.forEach(p => limiti.extend(p));
+    map.fitBounds(limiti);
+
+    mostraPercorso(path, rotta.distance, chiudiSidebar);
 }
 
 function disegnaFrecceDirezione(path) {
@@ -1302,14 +1585,21 @@ function allineaStreetViewAllaStrada(currentPos) {
 function invertiPercorso() {
     const originInput = document.getElementById("origin-input");
     const destInput = document.getElementById("destination-input");
+    const tappaInputs = document.querySelectorAll(".tappa-input");
+    // Le coordinate ricordate seguono i testi, così non si cercano di nuovo gli indirizzi
+    const datiO = datiPunto(originInput), datiD = datiPunto(destInput);
+    const datiT = Array.from(tappaInputs).map(datiPunto);
+
     const temp = originInput.value;
     originInput.value = destInput.value;
     destInput.value = temp;
+    impostaDatiPunto(originInput, datiD);
+    impostaDatiPunto(destInput, datiO);
 
-    const tappaInputs = document.querySelectorAll(".tappa-input");
     let valoriTappe = Array.from(tappaInputs).map(i => i.value).reverse();
     tappaInputs.forEach((input, index) => {
         input.value = valoriTappe[index];
+        impostaDatiPunto(input, datiT[datiT.length - 1 - index]);
     });
 
     calcolaPercorso();
@@ -1343,7 +1633,10 @@ function importaGPX(event) {
             document.getElementById("destination-input").value = `${trkpts[trkpts.length-1].getAttribute("lat")}, ${trkpts[trkpts.length-1].getAttribute("lon")}`;
 
             currentRoutePath = gpxPath;
+            percorsoDaGPX = true;
+            ++routeSeq;
             if (directionsRenderer) directionsRenderer.setMap(null);
+            if (osmPolyline) osmPolyline.setMap(null);
 
             disegnaFrecceDirezione(gpxPath);
             map.setCenter(gpxPath[0]);
