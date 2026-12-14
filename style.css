@@ -404,6 +404,7 @@ html, body {
     .mb-play { color: #1a73e8; }
     .mb-btn.attivo { color: #d93025; }
     .mb-btn:active { background: #f1f3f4; }
+    .mb-btn.senza-percorso { opacity: 0.45; }
 
     /* Controlli play del pannello: sul telefono ci sono già nella barra */
     .play-desktop { display: none !important; }
@@ -421,3 +422,11 @@ html, body {
     #hint-mobile.nascosto { display: none !important; }
     #foto-chip { padding: 9px 12px; }
 }
+
+/* Suggerimento discreto: il tasto «Percorso» pulsa piano finché non lo si usa */
+@keyframes suggerisci-pulsa {
+    0%, 100% { background: transparent; }
+    50% { background: rgba(26,115,232,0.16); }
+}
+.mb-btn.suggerisci { animation: suggerisci-pulsa 2.4s ease-in-out 3; border-radius: 10px; }
+@media (prefers-reduced-motion: reduce) { .mb-btn.suggerisci { animation: none; background: rgba(26,115,232,0.12); } }

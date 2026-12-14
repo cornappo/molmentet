@@ -131,10 +131,10 @@
 
         <!-- Barra comandi (solo telefono) -->
         <nav id="mobile-bar" aria-label="Comandi">
-            <button class="mb-btn" onclick="toggleSidebar()"><span class="material-icons">directions</span><small>Percorso</small></button>
-            <button class="mb-btn" onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
-            <button class="mb-btn mb-play btn-play" onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
-            <button class="mb-btn" onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
+            <button class="mb-btn" id="mb-percorso" onclick="toggleSidebar()"><span class="material-icons">directions</span><small>Percorso</small></button>
+            <button class="mb-btn" data-serve-percorso onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
+            <button class="mb-btn mb-play btn-play" data-serve-percorso onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
+            <button class="mb-btn" data-serve-percorso onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
             <button class="mb-btn" id="mb-vista" onclick="cambiaVistaMobile()"><span class="material-icons">view_agenda</span><small>Mappa+foto</small></button>
         </nav>
 

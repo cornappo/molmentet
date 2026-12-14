@@ -167,6 +167,8 @@ function impostaSidebar(aperta) {
 }
 
 function toggleSidebar() {
+    const b = document.getElementById('mb-percorso');
+    if (b) b.classList.remove('suggerisci');
     impostaSidebar(!sidebarAperta());
 }
 
@@ -412,7 +414,13 @@ function initMap() {
     btnTappa = document.createElement('button');
     btnTappa.type = 'button';
     btnTappa.className = 'map-tappa-btn';
-    btnTappa.onclick = () => impostaModoTappa(!modoTappa);
+    btnTappa.onclick = () => {
+        if (!modoTappa && currentRoutePath.length === 0) {
+            mostraMessaggio('Prima scegli partenza e arrivo: poi puoi aggiungere tappe.', 4000);
+            return;
+        }
+        impostaModoTappa(!modoTappa);
+    };
     map.controls[google.maps.ControlPosition.LEFT_TOP].push(btnTappa);
     impostaModoTappa(modoTappa);
 
@@ -453,11 +461,13 @@ function initMap() {
     map.addListener("click", (event) => {
         cancellaTimerAnteprima();
         chiudiAnteprima();
-        if (modoTappa) {
+        // Senza un percorso il clic porta la foto in quel punto; con un percorso, su computer, aggiunge una tappa.
+        if (modoTappa && currentRoutePath.length > 0) {
             aggiungiTappaDaClick(event.latLng);
             if (isMobile()) impostaModoTappa(false);
         } else {
             vaiAlPunto(event.latLng);
+            if (isMobile() && modoTappa) impostaModoTappa(false);
         }
     });
 
@@ -491,16 +501,14 @@ function initMap() {
     creaControlliPlayPausaUI();
     aggiornaUIFoto();
 
-    const originInput = document.getElementById("origin-input");
-    const destInput = document.getElementById("destination-input");
-    if (originInput && !originInput.value) originInput.value = "Udine";
-    if (destInput && !destInput.value) destInput.value = "Nimis";
-
-    calcolaPercorso();
+    // Si parte senza percorso: mappa e foto su Udine. Il percorso si sceglie quando serve.
+    aggiornaStatoComandi();
+    if (fonteFoto === 'mapillary') setFotoPos(new google.maps.LatLng(udine.lat, udine.lng), { forza: true });
     if (vorreiMapillary) {
         vorreiMapillary = false;
         impostaFonteFoto('mapillary');   // senza token apre il campo per incollarlo
     }
+    suggerisciPercorso();
     log("Mappa e servizi inizializzati con successo.");
 }
 
@@ -998,6 +1006,33 @@ function creaControlliPlayPausaUI() {
     }
 }
 
+// Senza un percorso i comandi per scorrerlo non servono: sul computer si nascondono, sul telefono si attenuano.
+function aggiornaStatoComandi() {
+    const ha = currentRoutePath.length > 0;
+    document.querySelectorAll('.play-desktop').forEach(el => { el.style.display = ha ? 'flex' : 'none'; });
+    if (ha) { const b = document.getElementById('mb-percorso'); if (b) b.classList.remove('suggerisci'); }
+    document.querySelectorAll('#mobile-bar [data-serve-percorso]').forEach(el => el.classList.toggle('senza-percorso', !ha));
+}
+
+// Suggerimento discreto all'avvio: nessun blocco, solo un'indicazione e il tasto «Percorso» che pulsa piano.
+function suggerisciPercorso() {
+    if (currentRoutePath.length > 0) return;
+    const btn = document.getElementById('mb-percorso');
+    if (btn) btn.classList.add('suggerisci');
+    setTimeout(() => {
+        if (currentRoutePath.length > 0) return;
+        mostraMessaggio(isMobile()
+            ? 'Tocca la mappa per vedere un posto, oppure «Percorso» per scegliere partenza e arrivo.'
+            : 'Clicca sulla mappa per vedere un posto, oppure scegli partenza e arrivo a sinistra.', 7000);
+    }, 1200);
+}
+
+function avvisoNessunPercorso() {
+    mostraMessaggio(isMobile()
+        ? 'Prima scegli partenza e arrivo: tocca «Percorso».'
+        : 'Prima scegli partenza e arrivo e premi «Calcola Percorso».', 5000);
+}
+
 function aggiornaBottoniPlay() {
     document.querySelectorAll('.btn-play').forEach(b => {
         if (b.classList.contains('mb-btn')) {
@@ -1108,7 +1143,7 @@ function togglePlayRoute() {
         fermaRiproduzione();
     } else {
         if (currentRoutePath.length === 0) {
-            mostraMessaggio('Prima calcola un percorso: tocca «Percorso».');
+            avvisoNessunPercorso();
             return;
         }
         isPlaying = true;
@@ -1139,7 +1174,7 @@ function stepRouteForward(steps) {
     fermaRiproduzione();
 
     if (currentRoutePath.length === 0) {
-        mostraMessaggio('Prima calcola un percorso: tocca «Percorso».');
+        avvisoNessunPercorso();
         return;
     }
     currentPathIndex += steps;
@@ -1346,6 +1381,7 @@ function calcolaPercorsoGoogle(origin, destination, chiudiSidebar) {
             mostraPercorso(route.overview_path, distanzaTotale, chiudiSidebar);
         } else {
             currentRoutePath = [];
+            aggiornaStatoComandi();
             if (status === 'OVER_QUERY_LIMIT') {
                 mostraMessaggio('Limite giornaliero dei percorsi raggiunto. Riprova domani.', 6000);
             } else if (status === 'NOT_FOUND' || status === 'ZERO_RESULTS') {
@@ -1371,6 +1407,7 @@ function mostraPercorso(path, distanzaTotale, chiudiSidebar) {
     document.getElementById("submit-route").style.display = "none";
     document.getElementById("route-info").style.display = "block";
     document.getElementById("post-calc-controls").style.display = "flex";
+    aggiornaStatoComandi();
 
     // Con Mapillary la foto va all'inizio del percorso; se si è solo cambiato sistema, resta dov'era
     const memo = posDopoRicalcolo;
@@ -1511,6 +1548,7 @@ async function calcolaPercorsoOSM(chiudiSidebar) {
     }
     if (!json || json.code !== 'Ok' || !json.routes || !json.routes[0]) {
         currentRoutePath = [];
+        aggiornaStatoComandi();
         mostraMessaggio('OpenStreetMap non trova un percorso tra questi punti. Prova un altro mezzo o sposta un punto.', 6000);
         return;
     }
@@ -1649,6 +1687,7 @@ function importaGPX(event) {
             document.getElementById("info-distanza").innerText = km + " km (GPX)";
             document.getElementById("route-info").style.display = "block";
             document.getElementById("post-calc-controls").style.display = "flex";
+            aggiornaStatoComandi();
 
             mostraMessaggio("Traccia GPX importata: è il percorso da seguire.", 5000);
             if (isMobile()) impostaSidebar(false);
