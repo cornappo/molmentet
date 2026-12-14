@@ -12,25 +12,208 @@ let currentPathIndex = 0;
 let isPlaying = false;
 let isDraggingYellowMarker = false;
 
+// Configurazione ricevuta dal server (chiave Google, token Mapillary)
+let mapsKey = null;
+let mlyToken = null;
+let mlyTokenDalServer = false;
+
+// Fonte delle foto: 'google' oppure 'mapillary' (scelta salvata su questo dispositivo)
+let fonteFoto = 'google';
+let fotoVisibile = 'google';     // cosa si vede in questo momento
+let fallbackGoogle = true;       // se Mapillary non ha foto, usa Google
+let tokenBoxAperto = false;
+
+// Telefono
+const MOBILE_MQ = window.matchMedia('(max-width: 800px)');
+let modoTappa = !MOBILE_MQ.matches;   // su computer il clic sulla mappa aggiunge una tappa (come prima)
+let vistaMobile = 'split';            // split | foto | mappa
+let btnTappa = null;
+
 function log(msg) {
     console.log(`[LOG] ${msg}`);
 }
 
+function isMobile() {
+    return MOBILE_MQ.matches;
+}
+
+function lsGet(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* ignorato */ } }
+
+/* =====================================================================
+   LIMITI PER UTENTE
+   Servono a non uscire dal gratuito di Google. Contano su questo dispositivo,
+   per ogni account Google che entra, al giorno e al mese. Il freno vero e
+   proprio resta quello impostato su Google Cloud (quote giornaliere).
+   Per cambiare un limite basta modificare i numeri qui sotto.
+   ===================================================================== */
+const LIMITI = {
+    panorami:     { giorno: 120, mese: 900, attesaMs: 400,  nome: 'foto Google Street View' },
+    percorsi:     { giorno: 60,  mese: 600, attesaMs: 2000, nome: 'percorsi calcolati' },
+    geocodifiche: { giorno: 60,  mese: 600, attesaMs: 800,  nome: 'indirizzi cercati dalla mappa' },
+    anteprime:    { giorno: 40,  mese: 300, attesaMs: 1500, nome: 'anteprime Google' }
+};
+let utenteId = 'anonimo';
+const ultimoUso = {};
+const memUso = {};
+
+function dataLocale() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function chiaveG(tipo) { return 'molmentet_uso_' + utenteId + '_g_' + dataLocale() + '_' + tipo; }
+function chiaveM(tipo) { return 'molmentet_uso_' + utenteId + '_m_' + dataLocale().slice(0, 7) + '_' + tipo; }
+function leggiN(k) {
+    const dalDisco = parseInt(lsGet(k) || '0', 10) || 0;
+    return Math.max(dalDisco, memUso[k] || 0);
+}
+function scriviN(k, n) { memUso[k] = n; lsSet(k, String(n)); }
+
+// Restituisce 'ok' (e conta l'uso), 'attesa' (troppo presto) oppure 'limite' (budget finito).
+function consumaUso(tipo, opz) {
+    opz = opz || {};
+    const L = LIMITI[tipo];
+    const ora = Date.now();
+    if (leggiN(chiaveG(tipo)) >= L.giorno) { avvisoLimite(tipo, 'oggi', L.giorno); return 'limite'; }
+    if (leggiN(chiaveM(tipo)) >= L.mese) { avvisoLimite(tipo, 'questo mese', L.mese); return 'limite'; }
+    const attesa = (opz.attesaMs != null) ? opz.attesaMs : L.attesaMs;
+    if (ultimoUso[tipo] && ora - ultimoUso[tipo] < attesa) {
+        if (opz.avvisaAttesa) mostraMessaggio('Un attimo: aspetta un paio di secondi tra una richiesta e l\'altra.');
+        return 'attesa';
+    }
+    ultimoUso[tipo] = ora;
+    scriviN(chiaveG(tipo), leggiN(chiaveG(tipo)) + 1);
+    scriviN(chiaveM(tipo), leggiN(chiaveM(tipo)) + 1);
+    aggiornaUso();
+    return 'ok';
+}
+
+function avvisoLimite(tipo, quando, tetto) {
+    let msg = `Limite raggiunto: ${tetto} ${LIMITI[tipo].nome} ${quando}.`;
+    if (tipo === 'panorami') msg += mlyToken ? ' Passo a Mapillary (gratis).' : ' Prova Mapillary (gratis) o riprova più tardi.';
+    else msg += ' Riprova più tardi.';
+    mostraMessaggio(msg, 6000);
+}
+
+function pulisciUsoVecchio() {
+    try {
+        const prefisso = 'molmentet_uso_' + utenteId + '_';
+        const buoni = [chiaveG('x').replace(/x$/, ''), chiaveM('x').replace(/x$/, '')];
+        const da = [];
+        for (let i = 0; i < window.localStorage.length; i++) {
+            const k = window.localStorage.key(i);
+            if (k && k.indexOf(prefisso) === 0 && !buoni.some(b => k.indexOf(b) === 0)) da.push(k);
+        }
+        da.forEach(k => window.localStorage.removeItem(k));
+    } catch (e) { /* ignorato */ }
+}
+
+function aggiornaUso() {
+    const el = document.getElementById('uso-oggi');
+    if (!el) return;
+    const p = ['panorami', 'percorsi'].map(t => `${LIMITI[t].nome}: ${leggiN(chiaveG(t))}/${LIMITI[t].giorno}`);
+    el.textContent = 'Oggi: ' + p.join(' · ');
+}
+
+/* ===================================================================== */
+
+let toastTimer = null, ultimoMsg = '', ultimoMsgT = 0;
+function mostraMessaggio(txt, ms) {
+    const ora = Date.now();
+    if (txt === ultimoMsg && ora - ultimoMsgT < 6000) return;
+    ultimoMsg = txt; ultimoMsgT = ora;
+    const t = document.getElementById('toast');
+    if (!t) return;
+    t.textContent = txt;
+    t.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.style.display = 'none'; }, ms || 4500);
+}
+
+function mostraMessaggioFoto(txt) {
+    const el = document.getElementById('foto-msg');
+    if (!el) return;
+    el.textContent = txt;
+    el.style.display = 'block';
+}
+function nascondiMessaggioFoto() {
+    const el = document.getElementById('foto-msg');
+    if (el) el.style.display = 'none';
+}
+
+/* ===== Pannello laterale ===== */
+function sidebarAperta() {
+    return !document.getElementById('sidebar').classList.contains('collapsed');
+}
+
+function impostaSidebar(aperta) {
+    const sidebar = document.getElementById('sidebar');
+    sidebar.classList.toggle('collapsed', !aperta);
+    const icona = document.getElementById('toggle-icon-symbol');
+    if (icona) icona.textContent = aperta ? 'chevron_left' : 'chevron_right';
+    log(aperta ? 'Pannello laterale aperto.' : 'Pannello laterale chiuso.');
+    aggiornaLayout();
+}
+
 function toggleSidebar() {
-    const sidebar = document.getElementById("sidebar");
-    const toggleBtn = document.getElementById("sidebar-toggle");
-    
-    if (sidebar.style.transform === "translateX(-100%)") {
-        sidebar.style.transform = "translateX(0)";
-        toggleBtn.style.display = "none";
-        log("Pannello laterale aperto.");
-    } else {
-        sidebar.style.transform = "translateX(-100%)";
-        toggleBtn.style.display = "flex";
-        log("Pannello laterale chiuso.");
+    impostaSidebar(!sidebarAperta());
+}
+
+// Dopo un cambio di dimensioni, Google e Mapillary devono ricalcolare la loro area.
+function aggiornaLayout() {
+    setTimeout(() => {
+        try {
+            if (map && window.google && google.maps) {
+                const c = map.getCenter();
+                google.maps.event.trigger(map, 'resize');
+                if (c) map.setCenter(c);
+            }
+            if (panorama && window.google && google.maps) google.maps.event.trigger(panorama, 'resize');
+            if (mlyViewer) mlyViewer.resize();
+        } catch (e) { /* ignorato */ }
+    }, 320);
+}
+
+/* ===== Vista su telefono ===== */
+const VISTE = {
+    split: { icona: 'view_agenda', testo: 'Mappa+foto' },
+    foto:  { icona: 'photo_camera', testo: 'Solo foto' },
+    mappa: { icona: 'map', testo: 'Solo mappa' }
+};
+
+function cambiaVistaMobile() {
+    const ordine = ['split', 'foto', 'mappa'];
+    vistaMobile = ordine[(ordine.indexOf(vistaMobile) + 1) % ordine.length];
+    applicaVista();
+}
+
+function applicaVista() {
+    const app = document.getElementById('app-container');
+    app.classList.remove('vista-split', 'vista-foto', 'vista-mappa');
+    app.classList.add('vista-' + vistaMobile);
+    const b = document.getElementById('mb-vista');
+    if (b) {
+        b.querySelector('.material-icons').textContent = VISTE[vistaMobile].icona;
+        b.querySelector('small').textContent = VISTE[vistaMobile].testo;
+    }
+    aggiornaLayout();
+}
+
+function chiudiHint() {
+    const h = document.getElementById('hint-mobile');
+    if (h) h.classList.add('nascosto');
+    lsSet('molmentet_hint_v1', '1');
+}
+
+function impostaModoTappa(attivo) {
+    modoTappa = attivo;
+    if (btnTappa) {
+        btnTappa.classList.toggle('attivo', attivo);
+        btnTappa.textContent = attivo ? '📍 Tocca la mappa…' : '＋ Tappa';
     }
 }
 
+/* ===== Accesso ===== */
 // Inizializzazione Google Identity Services (Login) al caricamento della pagina
 window.onload = function () {
     if (typeof google !== 'undefined' && google.accounts) {
@@ -39,6 +222,13 @@ window.onload = function () {
             callback: handleCredentialResponse
         });
         renderGoogleButton();
+    }
+    if (MOBILE_MQ.addEventListener) {
+        MOBILE_MQ.addEventListener('change', () => {
+            if (!MOBILE_MQ.matches) impostaModoTappa(true);
+            else impostaModoTappa(false);
+            aggiornaLayout();
+        });
     }
 };
 
@@ -54,6 +244,8 @@ function handleCredentialResponse(response) {
     try {
         const payload = JSON.parse(atob(response.credential.split('.')[1]));
         log(`Utente autenticato con successo: ${payload.name} (${payload.email})`);
+        utenteId = String(payload.sub || 'anonimo');
+        pulisciUsoVecchio();
 
         // Sblocca l'interfaccia nascondendo il login e mostrando l'app con display flex
         document.getElementById("login-screen").style.display = "none";
@@ -61,7 +253,39 @@ function handleCredentialResponse(response) {
 
         const userInfo = document.getElementById("user-info");
         userInfo.style.display = "flex";
-        userInfo.innerHTML = `<span>👤 <b>${payload.name}</b></span> <button class="logout-btn" onclick="eseguiLogout()" style="background:#d93025; color:white; border:none; padding:4px 8px; border-radius:4px; cursor:pointer;">Esci</button>`;
+        userInfo.innerHTML = '';
+        const nome = document.createElement('span');
+        nome.textContent = '👤 ';
+        const b = document.createElement('b');
+        b.textContent = payload.name || '';
+        nome.appendChild(b);
+        const esci = document.createElement('button');
+        esci.className = 'logout-btn';
+        esci.textContent = 'Esci';
+        esci.setAttribute('style', 'background:#d93025; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer;');
+        esci.onclick = eseguiLogout;
+        userInfo.appendChild(nome);
+        userInfo.appendChild(esci);
+
+        // Su telefono si parte con la mappa a vista (il pannello si apre con «Percorso»)
+        if (isMobile()) {
+            impostaSidebar(false);
+            if (!lsGet('molmentet_hint_v1')) {
+                const h = document.getElementById('hint-mobile');
+                if (h) h.classList.remove('nascosto');
+            } else {
+                chiudiHint();
+            }
+        } else {
+            impostaSidebar(true);
+        }
+        applicaVista();
+
+        // Preferenze foto salvate su questo dispositivo
+        fonteFoto = lsGet('molmentet_fonte') === 'mapillary' ? 'mapillary' : 'google';
+        fallbackGoogle = lsGet('molmentet_fallback') !== '0';
+        document.getElementById('chk-fallback').checked = fallbackGoogle;
+        aggiornaUso();
 
         // Avvia il caricamento di Google Maps solo dopo il login autorizzato
         inizializzaConfigurazioneMaps();
@@ -85,6 +309,17 @@ function inizializzaConfigurazioneMaps() {
     fetch('/api/config')
         .then(res => res.json())
         .then(data => {
+            mapsKey = data.apiKey;
+            if (data.mapillaryToken) {
+                mlyToken = data.mapillaryToken;
+                mlyTokenDalServer = true;
+            } else {
+                mlyToken = lsGet('molmentet_mly_token') || null;
+            }
+            if (fonteFoto === 'mapillary' && !mlyToken) fonteFoto = 'google';
+            fotoVisibile = fonteFoto;
+            aggiornaUIFoto();
+
             const script = document.createElement('script');
             script.src = `https://maps.googleapis.com/maps/api/js?key=${data.apiKey}&libraries=places,geometry`;
             script.async = true;
@@ -92,7 +327,10 @@ function inizializzaConfigurazioneMaps() {
             script.onload = initMap;
             document.head.appendChild(script);
         })
-        .catch(err => console.error("Errore caricamento configurazione:", err));
+        .catch(err => {
+            console.error("Errore caricamento configurazione:", err);
+            mostraMessaggio('Non riesco a caricare la configurazione. Ricarica la pagina.', 6000);
+        });
 }
 
 function initMap() {
@@ -103,10 +341,12 @@ function initMap() {
         streetViewControl: false
     });
 
-    panorama = new google.maps.StreetViewPanorama(document.getElementById("pano"), {
-        position: udine,
-        pov: { heading: 34, pitch: 10 }
-    });
+    const opzioniPano = { pov: { heading: 34, pitch: 10 } };
+    // Con Mapillary scelto non si carica nessuna foto Google all'avvio.
+    if (fonteFoto === 'google' && consumaUso('panorami', { attesaMs: 0 }) === 'ok') {
+        opzioniPano.position = udine;
+    }
+    panorama = new google.maps.StreetViewPanorama(document.getElementById("pano"), opzioniPano);
 
     map.setStreetView(panorama);
 
@@ -127,6 +367,14 @@ function initMap() {
 
     infoWindowHover = new google.maps.InfoWindow();
 
+    // Pulsante «＋ Tappa» sulla mappa (si vede solo su telefono)
+    btnTappa = document.createElement('button');
+    btnTappa.type = 'button';
+    btnTappa.className = 'map-tappa-btn';
+    btnTappa.onclick = () => impostaModoTappa(!modoTappa);
+    map.controls[google.maps.ControlPosition.LEFT_TOP].push(btnTappa);
+    impostaModoTappa(modoTappa);
+
     map.addListener("mousedown", (event) => avviaTimerAnteprima(event.latLng));
     map.addListener("touchstart", (event) => {
         if (event.latLng) avviaTimerAnteprima(event.latLng);
@@ -141,22 +389,35 @@ function initMap() {
     map.addListener("dragend", () => {
         const center = map.getCenter();
         if (center && !isDraggingYellowMarker) {
-            const svService = new google.maps.StreetViewService();
-            svService.getPanorama({ location: center, radius: 100 }, (data, status) => {
-                if (status === "OK") {
-                    isUpdatingFromMap = true;
-                    panorama.setPosition(data.location.latLng);
-                    isUpdatingFromMap = false;
-                    aggiornaIndicePercorsoPiuVicino(data.location.latLng);
-                }
-            });
+            if (fonteFoto === 'google') {
+                if (consumaUso('panorami', { attesaMs: 0 }) !== 'ok') { gestisciLimitePanorami(center); return; }
+                const svService = new google.maps.StreetViewService();
+                svService.getPanorama({ location: center, radius: 100 }, (data, status) => {
+                    if (status === "OK") {
+                        isUpdatingFromMap = true;
+                        panorama.setPosition(data.location.latLng);
+                        isUpdatingFromMap = false;
+                        aggiornaIndicePercorsoPiuVicino(data.location.latLng);
+                    }
+                });
+            } else {
+                aggiornaIndicePercorsoPiuVicino(center);
+                isUpdatingFromMap = true;
+                setFotoPos(center);
+                isUpdatingFromMap = false;
+            }
         }
     });
 
     map.addListener("click", (event) => {
         cancellaTimerAnteprima();
         chiudiAnteprima();
-        aggiungiTappaDaClick(event.latLng);
+        if (modoTappa) {
+            aggiungiTappaDaClick(event.latLng);
+            if (isMobile()) impostaModoTappa(false);
+        } else {
+            vaiAlPunto(event.latLng);
+        }
     });
 
     map.addListener("dblclick", (event) => {
@@ -164,89 +425,30 @@ function initMap() {
         chiudiAnteprima();
         fermaRiproduzione();
         allowFreeMovement = true;
-        const svService = new google.maps.StreetViewService();
-        svService.getPanorama({ location: event.latLng, radius: 100 }, (data, status) => {
-            if (status === "OK") {
-                isUpdatingFromMap = true;
-                panorama.setPosition(data.location.latLng);
-                isUpdatingFromMap = false;
-            }
-        });
+        if (fonteFoto === 'google') {
+            if (consumaUso('panorami', { attesaMs: 0 }) !== 'ok') { gestisciLimitePanorami(event.latLng); return; }
+            const svService = new google.maps.StreetViewService();
+            svService.getPanorama({ location: event.latLng, radius: 100 }, (data, status) => {
+                if (status === "OK") {
+                    isUpdatingFromMap = true;
+                    panorama.setPosition(data.location.latLng);
+                    isUpdatingFromMap = false;
+                }
+            });
+        } else {
+            setFotoPos(event.latLng);
+        }
     });
 
     panorama.addListener("position_changed", () => {
-        let pos = panorama.getPosition();
-        if (pos) {
-            if (currentRoutePath.length > 0 && !allowFreeMovement) {
-                let closestPoint = trovaPuntoPiuVicinoSulPercorso(pos);
-                if (closestPoint) pos = closestPoint;
-            }
-
-            if (!markerGiallo) {
-                markerGiallo = new google.maps.Marker({
-                    position: pos,
-                    map: map,
-                    draggable: true,
-                    icon: {
-                        path: google.maps.SymbolPath.CIRCLE,
-                        scale: 13,
-                        fillColor: "#fbbc04",
-                        fillOpacity: 1,
-                        strokeColor: "#ffffff",
-                        strokeWeight: 2.5
-                    },
-                    title: "Trascina il pallino lungo il percorso"
-                });
-
-                markerGiallo.addListener("dragstart", () => {
-                    isDraggingYellowMarker = true;
-                    fermaRiproduzione();
-                });
-
-                markerGiallo.addListener("drag", (event) => {
-                    if (currentRoutePath.length > 0) {
-                        let closest = trovaPuntoPiuVicinoSulPercorso(event.latLng);
-                        if (closest) {
-                            markerGiallo.setPosition(closest);
-                            isUpdatingFromMap = true;
-                            panorama.setPosition(closest);
-                            isUpdatingFromMap = false;
-                            aggiornaIndicePercorsoPiuVicino(closest);
-                        }
-                    }
-                });
-
-                markerGiallo.addListener("dragend", (event) => {
-                    isDraggingYellowMarker = false;
-                    let target = event.latLng;
-                    if (currentRoutePath.length > 0) {
-                        target = trovaPuntoPiuVicinoSulPercorso(event.latLng);
-                    }
-                    if (target) {
-                        isUpdatingFromMap = true;
-                        panorama.setPosition(target);
-                        isUpdatingFromMap = false;
-                        aggiornaIndicePercorsoPiuVicino(target);
-                    }
-                });
-            } else {
-                if (!isDraggingYellowMarker) markerGiallo.setPosition(pos);
-                markerGiallo.setMap(map);
-            }
-
-            if (!isUpdatingFromMap && !isDraggingYellowMarker) {
-                map.setCenter(pos);
-            }
-
-            if (currentRoutePath.length > 0 && !allowFreeMovement) {
-                allineaStreetViewAllaStrada(pos);
-            }
-        }
+        if (fotoVisibile !== 'google') return;
+        gestisciPosizione(panorama.getPosition(), 'google');
     });
 
     setupAutocomplete("origin-input", "check-origin");
     setupAutocomplete("destination-input", "check-dest");
     creaControlliPlayPausaUI();
+    aggiornaUIFoto();
 
     const originInput = document.getElementById("origin-input");
     const destInput = document.getElementById("destination-input");
@@ -257,18 +459,443 @@ function initMap() {
     log("Mappa e servizi inizializzati con successo.");
 }
 
+// Aggiorna il pallino giallo, il centro mappa e la direzione quando la foto cambia posizione.
+// 'sorgente' è 'google' oppure 'mapillary'.
+function gestisciPosizione(posIn, sorgente) {
+    let pos = posIn;
+    if (!pos) return;
+
+    if (currentRoutePath.length > 0 && !allowFreeMovement) {
+        let closestPoint = trovaPuntoPiuVicinoSulPercorso(pos);
+        if (closestPoint) pos = closestPoint;
+    }
+
+    if (!markerGiallo) {
+        markerGiallo = new google.maps.Marker({
+            position: pos,
+            map: map,
+            draggable: true,
+            icon: {
+                path: google.maps.SymbolPath.CIRCLE,
+                scale: 13,
+                fillColor: "#fbbc04",
+                fillOpacity: 1,
+                strokeColor: "#ffffff",
+                strokeWeight: 2.5
+            },
+            title: "Trascina il pallino lungo il percorso"
+        });
+
+        markerGiallo.addListener("dragstart", () => {
+            isDraggingYellowMarker = true;
+            fermaRiproduzione();
+        });
+
+        markerGiallo.addListener("drag", (event) => {
+            if (currentRoutePath.length > 0) {
+                let closest = trovaPuntoPiuVicinoSulPercorso(event.latLng);
+                if (closest) {
+                    markerGiallo.setPosition(closest);
+                    isUpdatingFromMap = true;
+                    setFotoPos(closest);
+                    isUpdatingFromMap = false;
+                    aggiornaIndicePercorsoPiuVicino(closest);
+                }
+            }
+        });
+
+        markerGiallo.addListener("dragend", (event) => {
+            isDraggingYellowMarker = false;
+            let target = event.latLng;
+            if (currentRoutePath.length > 0) {
+                target = trovaPuntoPiuVicinoSulPercorso(event.latLng);
+            }
+            if (target) {
+                isUpdatingFromMap = true;
+                setFotoPos(target, { forza: true });
+                isUpdatingFromMap = false;
+                aggiornaIndicePercorsoPiuVicino(target);
+            }
+        });
+    } else {
+        if (!isDraggingYellowMarker) markerGiallo.setPosition(pos);
+        markerGiallo.setMap(map);
+    }
+
+    if (!isUpdatingFromMap && !isDraggingYellowMarker) {
+        map.setCenter(pos);
+    }
+
+    if (sorgente === 'google' && currentRoutePath.length > 0 && !allowFreeMovement) {
+        allineaStreetViewAllaStrada(pos);
+    }
+}
+
+/* ===== Foto della strada: Google o Mapillary ===== */
+
+// Unico punto da cui l'app porta la foto in una posizione.
+function setFotoPos(latLng, opz) {
+    opz = opz || {};
+    if (fonteFoto === 'google') {
+        const r = consumaUso('panorami', { attesaMs: opz.forza ? 0 : undefined });
+        if (r === 'attesa') return;
+        if (r === 'limite') { gestisciLimitePanorami(latLng); return; }
+        mostraFotoGoogle();
+        panorama.setPosition(latLng);
+        return;
+    }
+    mapillaryVaA(latLng);
+}
+
+// Budget delle foto Google finito: se c'è Mapillary si passa lì, altrimenti ci si ferma.
+function gestisciLimitePanorami(latLng) {
+    fermaRiproduzione();
+    if (mlyToken && fonteFoto === 'google') {
+        impostaFonteFoto('mapillary', { silenzioso: true });
+        if (latLng) mapillaryVaA(latLng);
+    }
+}
+
+function mostraFotoGoogle() {
+    fotoVisibile = 'google';
+    const area = document.getElementById('foto-area');
+    area.classList.remove('mostra-mly');
+    area.classList.add('mostra-google');
+    aggiornaChip();
+}
+
+function mostraFotoMapillary() {
+    fotoVisibile = 'mapillary';
+    const area = document.getElementById('foto-area');
+    area.classList.remove('mostra-google');
+    area.classList.add('mostra-mly');
+    aggiornaChip();
+}
+
+function aggiornaChip() {
+    const t = document.getElementById('foto-chip-txt');
+    if (!t) return;
+    if (fonteFoto === 'google') t.textContent = 'Google Street View';
+    else if (fotoVisibile === 'mapillary') t.textContent = 'Mapillary';
+    else t.textContent = 'Google (qui Mapillary non ha foto)';
+}
+
+function aggiornaUIFoto() {
+    const sg = document.getElementById('seg-google');
+    const sm = document.getElementById('seg-mly');
+    if (sg) sg.classList.toggle('attivo', fonteFoto === 'google');
+    if (sm) sm.classList.toggle('attivo', fonteFoto === 'mapillary');
+    const box = document.getElementById('mly-token-box');
+    if (box) box.style.display = (!mlyTokenDalServer && (tokenBoxAperto || (fonteFoto === 'mapillary' && !mlyToken))) ? 'flex' : 'none';
+    const nota = document.getElementById('foto-nota');
+    if (nota) {
+        if (fonteFoto === 'mapillary') nota.textContent = 'Foto © Mapillary, licenza CC BY-SA. Gratis, nessun costo Google.';
+        else if (mlyToken) nota.textContent = 'Le foto Google contano nel limite giornaliero. Mapillary è gratis.';
+        else nota.textContent = 'Per usare Mapillary serve il token gratuito (vedi sotto dopo aver toccato «Mapillary»).';
+    }
+    aggiornaChip();
+    aggiornaUso();
+}
+
+function posizioneCorrente() {
+    if (markerGiallo && markerGiallo.getPosition()) return markerGiallo.getPosition();
+    if (currentRoutePath.length > 0) return currentRoutePath[0];
+    return map ? map.getCenter() : null;
+}
+
+function impostaFonteFoto(f, opz) {
+    opz = opz || {};
+    if (f === 'mapillary' && !mlyToken) {
+        tokenBoxAperto = true;
+        aggiornaUIFoto();
+        mostraMessaggio('Per usare Mapillary serve il token: incollalo nel riquadro «Foto della strada».', 6000);
+        if (isMobile() && !sidebarAperta()) impostaSidebar(true);
+        const campo = document.getElementById('mly-token');
+        if (campo) campo.focus();
+        return;
+    }
+    if (f === fonteFoto && !opz.forza) return;
+    fonteFoto = f;
+    lsSet('molmentet_fonte', f);
+    fermaRiproduzione();
+    aggiornaUIFoto();
+    if (!opz.silenzioso) {
+        mostraMessaggio(f === 'mapillary' ? 'Foto: Mapillary' : 'Foto: Google Street View', 2500);
+    } else {
+        mostraMessaggio('Foto Google finite: passo a Mapillary (gratis).', 6000);
+    }
+    const p = posizioneCorrente();
+    if (!map || !p) return;
+    if (f === 'google') {
+        const r = consumaUso('panorami', { attesaMs: 0 });
+        if (r === 'ok') {
+            mostraFotoGoogle();
+            nascondiMessaggioFoto();
+            panorama.setPosition(p);
+        }
+    } else if (!opz.silenzioso) {
+        eseguiMapillaryVaA(p);
+    }
+}
+
+function cambiaFonteFoto() {
+    impostaFonteFoto(fonteFoto === 'google' ? 'mapillary' : 'google');
+}
+
+function impostaFallback(valore) {
+    fallbackGoogle = !!valore;
+    lsSet('molmentet_fallback', valore ? '1' : '0');
+}
+
+function salvaTokenMapillary() {
+    const campo = document.getElementById('mly-token');
+    const v = (campo.value || '').trim();
+    if (!v) { mostraMessaggio('Incolla prima il token.'); return; }
+    lsSet('molmentet_mly_token', v);
+    mlyToken = v;
+    campo.value = '';
+    tokenBoxAperto = false;
+    if (mlyViewer) { try { mlyViewer.remove(); } catch (e) { /* ignorato */ } mlyViewer = null; mlyImmagineId = null; }
+    mlyCache.clear();
+    impostaFonteFoto('mapillary', { forza: true });
+}
+
+/* --- Mapillary --- */
+let mlyViewer = null;
+let mlyImmagineId = null;
+let mlyCaricando = null;
+let mlyTimer = null;
+let mlySeq = 0;
+let mlyUltimoTarget = null;
+const mlyCache = new Map();
+
+function distanzaM(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180 * Math.cos((lat1 + lat2) / 2 * Math.PI / 180);
+    return Math.sqrt(dLat * dLat + dLng * dLng) * R;
+}
+function diffAngolo(a, b) {
+    const d = Math.abs((((a - b) % 360) + 360) % 360);
+    return d > 180 ? 360 - d : d;
+}
+function diffFirmata(a, b) {
+    return ((((a - b) % 360) + 540) % 360) - 180;
+}
+
+function caricaMapillaryJS() {
+    if (window.mapillary && window.mapillary.Viewer) return Promise.resolve();
+    if (mlyCaricando) return mlyCaricando;
+    mlyCaricando = new Promise((ok, ko) => {
+        const css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = 'https://unpkg.com/mapillary-js@4.1.2/dist/mapillary.css';
+        document.head.appendChild(css);
+        const s = document.createElement('script');
+        s.src = 'https://unpkg.com/mapillary-js@4.1.2/dist/mapillary.js';
+        s.onload = () => ok();
+        s.onerror = () => { mlyCaricando = null; ko({ userMsg: 'Non riesco a caricare il visualizzatore Mapillary.' }); };
+        document.head.appendChild(s);
+    });
+    return mlyCaricando;
+}
+
+// Cerca le foto Mapillary attorno a un punto (circa 55 m) e sceglie la migliore.
+async function cercaImmagineMapillary(lat, lng, heading) {
+    if (!mlyToken) throw { userMsg: 'Manca il token Mapillary.' };
+    const chiave = lat.toFixed(4) + ',' + lng.toFixed(4);
+    let lista = mlyCache.get(chiave);
+    if (!lista) {
+        const d = 0.0005;
+        const dLng = d / Math.cos(lat * Math.PI / 180);
+        const bbox = [lng - dLng, lat - d, lng + dLng, lat + d].map(n => n.toFixed(6)).join(',');
+        const url = 'https://graph.mapillary.com/images?access_token=' + encodeURIComponent(mlyToken)
+            + '&fields=id,geometry,computed_geometry,compass_angle,is_pano,captured_at,thumb_256_url'
+            + '&bbox=' + bbox + '&limit=60';
+        let r;
+        try {
+            r = await fetch(url);
+        } catch (e) {
+            throw { userMsg: 'Mapillary non risponde: controlla la connessione.' };
+        }
+        if (r.status === 400 || r.status === 401 || r.status === 403) {
+            if (!mlyTokenDalServer) { lsSet('molmentet_mly_token', ''); mlyToken = null; }
+            aggiornaUIFoto();
+            throw { userMsg: 'Il token Mapillary non è valido.', tokenKo: true };
+        }
+        if (r.status === 429) throw { userMsg: 'Troppe richieste a Mapillary: riprova tra poco.' };
+        if (!r.ok) throw { userMsg: 'Mapillary ha risposto con un errore (' + r.status + ').' };
+        const json = await r.json();
+        lista = (json && json.data) || [];
+        if (mlyCache.size > 300) mlyCache.clear();
+        mlyCache.set(chiave, lista);
+    }
+
+    let migliore = null, punteggio = Infinity;
+    for (const f of lista) {
+        const g = f.computed_geometry || f.geometry;
+        if (!g || !g.coordinates) continue;
+        const flng = g.coordinates[0], flat = g.coordinates[1];
+        const dist = distanzaM(lat, lng, flat, flng);
+        if (dist > 60) continue;
+        let p = dist;
+        if (heading != null && !f.is_pano && f.compass_angle != null) {
+            p += diffAngolo(f.compass_angle, heading) / 180 * 25;
+        }
+        if (p < punteggio) {
+            punteggio = p;
+            migliore = { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null };
+        }
+    }
+    return migliore;
+}
+
+// Direzione di marcia del percorso nel punto dato (gradi 0-360), se c'è un percorso.
+function direzioneRottaIn(p) {
+    if (!currentRoutePath || currentRoutePath.length < 2 || !p) return undefined;
+    let idx = 0, min = Infinity;
+    for (let i = 0; i < currentRoutePath.length; i++) {
+        const d = google.maps.geometry.spherical.computeDistanceBetween(p, currentRoutePath[i]);
+        if (d < min) { min = d; idx = i; }
+    }
+    idx = Math.min(idx, currentRoutePath.length - 2);
+    const h = google.maps.geometry.spherical.computeHeading(currentRoutePath[idx], currentRoutePath[idx + 1]);
+    return (h + 360) % 360;
+}
+
+// Richiesta ritardata di 180 ms: durante il trascinamento conta solo l'ultima.
+function mapillaryVaA(latLng) {
+    mlyUltimoTarget = latLng;
+    clearTimeout(mlyTimer);
+    mlyTimer = setTimeout(() => eseguiMapillaryVaA(mlyUltimoTarget), 180);
+}
+
+async function eseguiMapillaryVaA(latLng) {
+    if (!latLng) return;
+    const mio = ++mlySeq;
+    const heading = direzioneRottaIn(latLng);
+    let img = null;
+    let errore = null;
+    try {
+        img = await cercaImmagineMapillary(latLng.lat(), latLng.lng(), heading);
+    } catch (e) {
+        errore = e;
+    }
+    if (mio !== mlySeq) return;
+
+    if (img && !errore) {
+        try {
+            await mostraImmagineMapillary(img, heading);
+            if (mio !== mlySeq) return;
+            nascondiMessaggioFoto();
+            gestisciPosizione(latLng, 'mapillary');
+            return;
+        } catch (e) {
+            errore = e;
+        }
+    }
+
+    // Niente foto Mapillary (o errore): si prova Google, se permesso.
+    const motivo = errore ? (errore.userMsg || 'Mapillary non disponibile.') : 'Nessuna foto Mapillary qui.';
+    if (fallbackGoogle && !(errore && errore.tokenKo)) {
+        const r = consumaUso('panorami', { attesaMs: 0 });
+        if (r === 'ok') {
+            mostraFotoGoogle();
+            mostraMessaggioFoto(motivo + ' Mostro Google.');
+            panorama.setPosition(latLng);
+            return;
+        }
+    }
+    mostraMessaggioFoto(motivo + (fallbackGoogle ? '' : ' Attiva «Se Mapillary non ha foto, usa Google» per ripiegare su Google.'));
+    gestisciPosizione(latLng, 'mapillary');
+    if (errore && errore.tokenKo) {
+        fonteFoto = 'google';
+        lsSet('molmentet_fonte', 'google');
+        aggiornaUIFoto();
+    }
+}
+
+async function mostraImmagineMapillary(img, heading) {
+    await caricaMapillaryJS();
+    mostraFotoMapillary();
+    if (!mlyViewer) {
+        mlyImmagineId = img.id;
+        mlyViewer = new window.mapillary.Viewer({
+            accessToken: mlyToken,
+            container: 'mly',
+            imageId: img.id,
+            component: { cover: false }
+        });
+        mlyViewer.on('image', onImmagineMapillary);
+    } else if (mlyImmagineId !== img.id) {
+        mlyImmagineId = img.id;
+        try { await mlyViewer.moveTo(img.id); } catch (e) { /* spostamento annullato da uno più recente */ }
+    }
+    mlyViewer.resize();
+    // Per le foto a 360° si guarda nella direzione del percorso
+    if (img.pano && heading != null && img.angolo != null) {
+        const x = ((0.5 + diffFirmata(heading, img.angolo) / 360) % 1 + 1) % 1;
+        try { await mlyViewer.setCenter([x, 0.5]); } catch (e) { /* ignorato */ }
+    }
+}
+
+// Se l'utente si sposta dentro la foto Mapillary (frecce), la mappa lo segue.
+function onImmagineMapillary(e) {
+    const img = e && e.image;
+    if (!img || img.id === mlyImmagineId) return;
+    mlyImmagineId = img.id;
+    const ll = img.lngLat || img.originalLngLat;
+    if (ll && fonteFoto === 'mapillary') {
+        gestisciPosizione(new google.maps.LatLng(ll.lat, ll.lng), 'mapillary');
+    }
+}
+
+/* ===== Mappa: tocco/clic per portare la foto in un punto ===== */
+function vaiAlPunto(latLng) {
+    fermaRiproduzione();
+    if (currentRoutePath.length > 0) {
+        const vicino = trovaPuntoPiuVicinoSulPercorso(latLng);
+        const dist = vicino ? google.maps.geometry.spherical.computeDistanceBetween(latLng, vicino) : Infinity;
+        if (vicino && dist <= 150) {
+            allowFreeMovement = false;
+            isUpdatingFromMap = true;
+            setFotoPos(vicino, { forza: true });
+            isUpdatingFromMap = false;
+            return;
+        }
+    }
+    allowFreeMovement = true;
+    isUpdatingFromMap = true;
+    setFotoPos(latLng, { forza: true });
+    isUpdatingFromMap = false;
+}
+
 function creaControlliPlayPausaUI() {
     const postCalcControls = document.getElementById("post-calc-controls");
     if (postCalcControls && !document.getElementById("btn-play-route")) {
         const playContainer = document.createElement("div");
+        playContainer.className = "play-desktop";
         playContainer.style.cssText = "display: flex; gap: 6px; margin-top: 10px; width: 100%; align-items: center;";
         playContainer.innerHTML = `
-            <button id="btn-play-route" onclick="togglePlayRoute()" style="flex:2; background:#1a73e8; color:white; border:none; padding:8px; border-radius:4px; cursor:pointer; font-weight:500;">▶ Play Rotatoria</button>
+            <button id="btn-play-route" class="btn-play" onclick="togglePlayRoute()" style="flex:2; background:#1a73e8; color:white; border:none; padding:8px; border-radius:4px; cursor:pointer; font-weight:500;">▶ Riproduci</button>
             <button onclick="stepRouteForward(-3)" title="Indietro" style="flex:1; background:#f1f3f4; border:1px solid #dadce0; padding:8px; border-radius:4px; cursor:pointer;">◀◀</button>
             <button onclick="stepRouteForward(3)" title="Avanti" style="flex:1; background:#f1f3f4; border:1px solid #dadce0; padding:8px; border-radius:4px; cursor:pointer;">▶▶</button>
         `;
         postCalcControls.parentNode.insertBefore(playContainer, postCalcControls.nextSibling);
     }
+}
+
+function aggiornaBottoniPlay() {
+    document.querySelectorAll('.btn-play').forEach(b => {
+        if (b.classList.contains('mb-btn')) {
+            b.querySelector('.material-icons').textContent = isPlaying ? 'pause' : 'play_arrow';
+            b.querySelector('small').textContent = isPlaying ? 'Pausa' : 'Riproduci';
+            b.classList.toggle('attivo', isPlaying);
+        } else {
+            b.textContent = isPlaying ? '❚❚ Pausa' : '▶ Riproduci';
+            b.style.background = isPlaying ? '#d93025' : '#1a73e8';
+        }
+    });
 }
 
 function avviaTimerAnteprima(latLng) {
@@ -285,33 +912,61 @@ function cancellaTimerAnteprima() {
     }
 }
 
+let anteprimaSeq = 0;
 function chiudiAnteprima() {
-    markerHover.setMap(null);
-    infoWindowHover.close();
+    anteprimaSeq++;
+    if (markerHover) markerHover.setMap(null);
+    if (infoWindowHover) infoWindowHover.close();
 }
 
-function mostraAnteprimaStreetView(targetPos) {
+async function mostraAnteprimaStreetView(targetPos) {
+    const mio = ++anteprimaSeq;
     markerHover.setPosition(targetPos);
     if (!markerHover.getMap()) markerHover.setMap(map);
 
-    fetch('/api/config').then(res => res.json()).then(data => {
-        const streetViewImgUrl = `https://maps.googleapis.com/maps/api/streetview?size=200x120&location=${targetPos.lat()},${targetPos.lng()}&fov=90&heading=235&pitch=10&key=${data.apiKey}`;
-        const contentString = `
-            <div class="sv-preview-box" style="text-align:center;">
-                <b style="font-size:12px; color:#202124;">Anteprima Street View</b><br>
-                <img src="${streetViewImgUrl}" alt="Street View Preview" style="border-radius:4px; margin-top:4px;" onerror="this.style.display='none'">
-            </div>
-        `;
-        infoWindowHover.setContent(contentString);
-        infoWindowHover.open(map, markerHover);
-    });
+    let url = null;
+    let titolo = 'Anteprima';
+
+    if (fonteFoto === 'mapillary' && mlyToken) {
+        try {
+            const img = await cercaImmagineMapillary(targetPos.lat(), targetPos.lng());
+            if (img && img.thumb) { url = img.thumb; titolo = 'Anteprima Mapillary'; }
+        } catch (e) { /* si prova Google */ }
+    }
+    if (mio !== anteprimaSeq) return;
+
+    if (!url && (fonteFoto === 'google' || fallbackGoogle) && mapsKey) {
+        if (consumaUso('anteprime', { avvisaAttesa: false }) === 'ok') {
+            url = `https://maps.googleapis.com/maps/api/streetview?size=200x120&location=${targetPos.lat()},${targetPos.lng()}&fov=90&heading=235&pitch=10&key=${mapsKey}`;
+            titolo = 'Anteprima Street View';
+        }
+    }
+
+    const box = document.createElement('div');
+    box.className = 'sv-preview-box';
+    box.style.textAlign = 'center';
+    const t = document.createElement('b');
+    t.style.cssText = 'font-size:12px; color:#202124;';
+    t.textContent = url ? titolo : 'Nessuna anteprima qui';
+    box.appendChild(t);
+    if (url) {
+        box.appendChild(document.createElement('br'));
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = titolo;
+        img.style.cssText = 'border-radius:4px; margin-top:4px; max-width:200px;';
+        img.onerror = () => { img.style.display = 'none'; };
+        box.appendChild(img);
+    }
+    infoWindowHover.setContent(box);
+    infoWindowHover.open(map, markerHover);
 }
 
 function trovaPuntoPiuVicinoSulPercorso(targetPos) {
     if (!currentRoutePath || currentRoutePath.length === 0) return null;
     let closestPoint = currentRoutePath[0];
     let minDistance = Infinity;
-    
+
     for (let i = 0; i < currentRoutePath.length; i++) {
         const dist = google.maps.geometry.spherical.computeDistanceBetween(targetPos, currentRoutePath[i]);
         if (dist < minDistance) {
@@ -336,32 +991,23 @@ function aggiornaIndicePercorsoPiuVicino(targetPos) {
 }
 
 function togglePlayRoute() {
-    const btn = document.getElementById("btn-play-route");
     if (isPlaying) {
         fermaRiproduzione();
-        if (btn) {
-            btn.innerText = "▶ Play Rotatoria";
-            btn.style.background = "#1a73e8";
-        }
     } else {
-        if (currentRoutePath.length === 0) return;
-        isPlaying = true;
-        if (btn) {
-            btn.innerText = "❚❚ Pausa";
-            btn.style.background = "#d93025";
+        if (currentRoutePath.length === 0) {
+            mostraMessaggio('Prima calcola un percorso: tocca «Percorso».');
+            return;
         }
+        isPlaying = true;
+        aggiornaBottoniPlay();
         playInterval = setInterval(() => {
             if (currentPathIndex < currentRoutePath.length) {
                 isUpdatingFromMap = true;
-                panorama.setPosition(currentRoutePath[currentPathIndex]);
+                setFotoPos(currentRoutePath[currentPathIndex], { forza: true });
                 isUpdatingFromMap = false;
                 currentPathIndex++;
             } else {
                 fermaRiproduzione();
-                if (btn) {
-                    btn.innerText = "▶ Play Rotatoria";
-                    btn.style.background = "#1a73e8";
-                }
             }
         }, 1000);
     }
@@ -373,23 +1019,23 @@ function fermaRiproduzione() {
         playInterval = null;
     }
     isPlaying = false;
+    aggiornaBottoniPlay();
 }
 
 function stepRouteForward(steps) {
     fermaRiproduzione();
-    const btn = document.getElementById("btn-play-route");
-    if (btn) {
-        btn.innerText = "▶ Play Rotatoria";
-        btn.style.background = "#1a73e8";
+
+    if (currentRoutePath.length === 0) {
+        mostraMessaggio('Prima calcola un percorso: tocca «Percorso».');
+        return;
     }
-    
     currentPathIndex += steps;
     if (currentPathIndex >= currentRoutePath.length) currentPathIndex = currentRoutePath.length - 1;
     if (currentPathIndex < 0) currentPathIndex = 0;
-    
+
     if (currentRoutePath[currentPathIndex]) {
         isUpdatingFromMap = true;
-        panorama.setPosition(currentRoutePath[currentPathIndex]);
+        setFotoPos(currentRoutePath[currentPathIndex], { forza: true });
         isUpdatingFromMap = false;
     }
 }
@@ -405,7 +1051,7 @@ function setupAutocomplete(inputId, checkId) {
     const input = document.getElementById(inputId);
     const check = document.getElementById(checkId);
     if (!input) return;
-    
+
     const autocomplete = new google.maps.places.Autocomplete(input);
     autocomplete.addListener("place_changed", () => {
         const place = autocomplete.getPlace();
@@ -446,11 +1092,14 @@ function aggiungiMarkerVerde(location, title) {
     });
 
     marker.addListener('dragend', (event) => {
+        if (consumaUso('geocodifiche', { avvisaAttesa: true }) !== 'ok') return;
         const geocoder = new google.maps.Geocoder();
         geocoder.geocode({ location: event.latLng }, (results, status) => {
             if (status === "OK" && results[0]) {
                 marker.setTitle(results[0].formatted_address);
                 calcolaPercorso();
+            } else {
+                avvisaErroreGoogle(status, 'indirizzo');
             }
         });
     });
@@ -463,41 +1112,85 @@ function aggiungiTappaIntermedia(valore = "") {
     const div = document.createElement("div");
     div.className = "tappa-row";
     const uniqueId = "tappa-" + Date.now();
-    div.innerHTML = `
-        <div class="input-container" style="width:100%; display:flex; align-items:center; margin-bottom:6px;">
-            <span class="input-icon">📍</span>
-            <input type="text" class="tappa-input" id="${uniqueId}" value="${valore}" placeholder="Aggiungi tappa" style="flex:1; padding:6px;">
-            <span class="status-check" id="check-${uniqueId}" style="display:none;">✓</span>
-        </div>
-        <button class="btn-remove-tappa" onclick="this.parentElement.remove(); calcolaPercorso();" title="Rimuovi">×</button>`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'input-container';
+    wrap.style.cssText = 'width:100%; display:flex; align-items:center; margin-bottom:6px;';
+    const icona = document.createElement('span');
+    icona.className = 'input-icon';
+    icona.textContent = '📍';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tappa-input';
+    input.id = uniqueId;
+    input.value = valore;
+    input.placeholder = 'Aggiungi tappa';
+    input.style.cssText = 'flex:1; padding:6px;';
+    const check = document.createElement('span');
+    check.className = 'status-check';
+    check.id = 'check-' + uniqueId;
+    check.style.display = 'none';
+    check.textContent = '✓';
+    wrap.appendChild(icona);
+    wrap.appendChild(input);
+    wrap.appendChild(check);
+
+    const rimuovi = document.createElement('button');
+    rimuovi.className = 'btn-remove-tappa';
+    rimuovi.title = 'Rimuovi';
+    rimuovi.setAttribute('aria-label', 'Rimuovi la tappa');
+    rimuovi.textContent = '×';
+    rimuovi.onclick = function () { div.remove(); calcolaPercorso(); };
+
+    div.appendChild(wrap);
+    div.appendChild(rimuovi);
     container.appendChild(div);
-    
-    if(valore !== "") {
-        document.getElementById(`check-${uniqueId}`).style.display = "block";
+
+    if (valore !== "") {
+        check.style.display = "block";
     }
     setupAutocomplete(uniqueId, `check-${uniqueId}`);
 }
 
 function aggiungiTappaDaClick(latLng) {
+    if (consumaUso('geocodifiche', { avvisaAttesa: true }) !== 'ok') return;
     const geocoder = new google.maps.Geocoder();
     geocoder.geocode({ location: latLng }, (results, status) => {
         if (status === "OK" && results[0]) {
             aggiungiTappaIntermedia(results[0].formatted_address);
             aggiungiMarkerVerde(latLng, results[0].formatted_address);
             calcolaPercorso();
+        } else {
+            avvisaErroreGoogle(status, 'indirizzo');
         }
     });
 }
 
-function calcolaPercorso() {
-    allowFreeMovement = false;
-    fermaRiproduzione();
-    currentPathIndex = 0;
-    
+function avvisaErroreGoogle(status, cosa) {
+    if (status === 'OVER_QUERY_LIMIT') {
+        mostraMessaggio('Limite giornaliero di Google raggiunto (' + cosa + '). Riprova domani.', 6000);
+    } else if (status === 'ZERO_RESULTS') {
+        mostraMessaggio('Nessun risultato (' + cosa + ').');
+    } else if (status) {
+        mostraMessaggio('Errore Google (' + cosa + '): ' + status, 6000);
+    }
+}
+
+// chiudiSidebar: su telefono, dopo il calcolo richiesto dall'utente, si torna alla mappa.
+function calcolaPercorso(chiudiSidebar) {
     const origin = document.getElementById("origin-input").value.trim();
     const destination = document.getElementById("destination-input").value.trim();
 
-    if (!origin || !destination) return;
+    if (!origin || !destination) {
+        if (chiudiSidebar === true) mostraMessaggio('Scrivi partenza e destinazione.');
+        return;
+    }
+
+    if (consumaUso('percorsi', { avvisaAttesa: true }) !== 'ok') return;
+
+    allowFreeMovement = false;
+    fermaRiproduzione();
+    currentPathIndex = 0;
 
     const mode = document.getElementById("travel-mode").value;
     const tappaInputs = document.querySelectorAll(".tappa-input");
@@ -526,18 +1219,31 @@ function calcolaPercorso() {
             const route = result.routes[0];
             let distanzaTotale = 0;
             route.legs.forEach(leg => distanzaTotale += leg.distance.value);
-            
+
             const km = (distanzaTotale / 1000).toFixed(1);
             const dislivelloStima = Math.round(distanzaTotale * 0.012);
-            
+
             document.getElementById("info-distanza").innerText = km + " km";
             document.getElementById("info-dislivello").innerText = `Dislivello: ~${dislivelloStima}m`;
-            
+
             document.getElementById("submit-route").style.display = "none";
             document.getElementById("route-info").style.display = "block";
             document.getElementById("post-calc-controls").style.display = "flex";
+
+            // Con Mapillary scelto, la prima volta si mostra la foto all'inizio del percorso
+            if (fonteFoto === 'mapillary' && !mlyImmagineId && currentRoutePath.length > 0) {
+                setFotoPos(currentRoutePath[0], { forza: true });
+            }
+            if (chiudiSidebar === true && isMobile()) impostaSidebar(false);
         } else {
             currentRoutePath = [];
+            if (status === 'OVER_QUERY_LIMIT') {
+                mostraMessaggio('Limite giornaliero dei percorsi raggiunto. Riprova domani.', 6000);
+            } else if (status === 'NOT_FOUND' || status === 'ZERO_RESULTS') {
+                mostraMessaggio('Percorso non trovato: controlla partenza e destinazione.', 6000);
+            } else {
+                mostraMessaggio('Non riesco a calcolare il percorso (' + status + ').', 6000);
+            }
         }
     });
 }
@@ -575,7 +1281,7 @@ function allineaStreetViewAllaStrada(currentPos) {
     if (currentRoutePath.length < 2) return;
     let closestIndex = 0;
     let minDistance = Infinity;
-    
+
     for (let i = 0; i < currentRoutePath.length; i++) {
         const dist = google.maps.geometry.spherical.computeDistanceBetween(currentPos, currentRoutePath[i]);
         if (dist < minDistance) {
@@ -586,7 +1292,7 @@ function allineaStreetViewAllaStrada(currentPos) {
 
     if (closestIndex < currentRoutePath.length - 1) {
         const heading = google.maps.geometry.spherical.computeHeading(
-            currentRoutePath[closestIndex], 
+            currentRoutePath[closestIndex],
             currentRoutePath[closestIndex + 1]
         );
         panorama.setPov({ heading: heading, pitch: 0 });
@@ -624,7 +1330,7 @@ function importaGPX(event) {
         const parser = new DOMParser();
         const xmlDoc = parser.parseFromString(e.target.result, "text/xml");
         const trkpts = xmlDoc.getElementsByTagName("trkpt");
-        
+
         if (trkpts.length > 0) {
             let gpxPath = [];
             for (let i = 0; i < trkpts.length; i++) {
@@ -632,16 +1338,16 @@ function importaGPX(event) {
                 const lon = parseFloat(trkpts[i].getAttribute("lon"));
                 gpxPath.push(new google.maps.LatLng(lat, lon));
             }
-            
+
             document.getElementById("origin-input").value = `${trkpts[0].getAttribute("lat")}, ${trkpts[0].getAttribute("lon")}`;
             document.getElementById("destination-input").value = `${trkpts[trkpts.length-1].getAttribute("lat")}, ${trkpts[trkpts.length-1].getAttribute("lon")}`;
-            
+
             currentRoutePath = gpxPath;
             if (directionsRenderer) directionsRenderer.setMap(null);
 
             disegnaFrecceDirezione(gpxPath);
             map.setCenter(gpxPath[0]);
-            
+
             let distGPX = 0;
             for(let i=0; i<gpxPath.length-1; i++) {
                 distGPX += google.maps.geometry.spherical.computeDistanceBetween(gpxPath[i], gpxPath[i+1]);
@@ -651,7 +1357,10 @@ function importaGPX(event) {
             document.getElementById("route-info").style.display = "block";
             document.getElementById("post-calc-controls").style.display = "flex";
 
-            alert("Traccia GPX importata con successo e impostata come percorso da seguire!");
+            mostraMessaggio("Traccia GPX importata: è il percorso da seguire.", 5000);
+            if (isMobile()) impostaSidebar(false);
+        } else {
+            mostraMessaggio("Il file GPX non contiene tracce (trkpt).", 6000);
         }
     };
     reader.readAsText(file);
