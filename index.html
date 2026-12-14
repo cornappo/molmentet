@@ -74,6 +74,7 @@
                 <div id="post-calc-controls" class="post-calc-actions" style="display:none;">
                     <button class="secondary-btn" onclick="invertiPercorso()"><span class="material-icons">swap_vert</span> Inverti</button>
                     <button class="secondary-btn" onclick="mostraPulsanteCalcola()">Modifica</button>
+                    <button class="secondary-btn" id="btn-cancella-percorso" onclick="cancellaPercorso()"><span class="material-icons">delete_outline</span> Cancella percorso</button>
                 </div>
 
                 <!-- Sistema usato: foto della strada e calcolo del percorso (si scelgono separatamente) -->
@@ -126,15 +127,20 @@
                 <div id="mly"></div>
                 <button id="foto-chip" onclick="cambiaFonteFoto()" title="Cambia la fonte delle foto">📷 <span id="foto-chip-txt">Google Street View</span> ⇄</button>
                 <div id="foto-msg"></div>
+                <!-- Frecce come in Street View: si vedono sulla foto Mapillary -->
+                <div id="frecce-foto" class="frecce-foto">
+                    <button type="button" id="freccia-avanti" onclick="stepRouteForward(1)" title="Avanti"><span class="material-icons">keyboard_arrow_up</span><small>Avanti</small></button>
+                    <button type="button" id="freccia-indietro" onclick="stepRouteForward(-1)" title="Indietro"><span class="material-icons">keyboard_arrow_down</span><small>Indietro</small></button>
+                </div>
             </div>
         </div>
 
         <!-- Barra comandi (solo telefono) -->
         <nav id="mobile-bar" aria-label="Comandi">
             <button class="mb-btn" id="mb-percorso" onclick="toggleSidebar()"><span class="material-icons">directions</span><small>Percorso</small></button>
-            <button class="mb-btn" data-serve-percorso onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
-            <button class="mb-btn mb-play btn-play" data-serve-percorso onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
-            <button class="mb-btn" data-serve-percorso onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
+            <button class="mb-btn" onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
+            <button class="mb-btn mb-play btn-play" onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
+            <button class="mb-btn" onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
             <button class="mb-btn" id="mb-vista" onclick="cambiaVistaMobile()"><span class="material-icons">view_agenda</span><small>Mappa+foto</small></button>
         </nav>
 
@@ -142,10 +148,10 @@
         <div id="hint-mobile" style="display:none;">
             <b>Come si usa</b>
             <ul>
-                <li><b>Percorso</b>: scegli partenza e arrivo.</li>
+                <li><b>Frecce</b> e <b>Riproduci</b>: vai avanti e indietro lungo la strada.</li>
                 <li><b>Tocca la mappa</b> per portare la foto in quel punto.</li>
                 <li><b>Tieni premuto</b> sulla mappa per un'anteprima.</li>
-                <li><b>Riproduci</b> o le frecce scorrono lungo il percorso.</li>
+                <li><b>Percorso</b> (facoltativo): scegli partenza e arrivo.</li>
                 <li><b>Vista</b> alterna mappa+foto, solo foto, solo mappa.</li>
             </ul>
             <button class="primary-btn" onclick="chiudiHint()">Ho capito</button>
