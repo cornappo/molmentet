@@ -25,15 +25,15 @@ html, body {
     display: flex;
     flex-direction: column;
     z-index: 10;
-    transition: transform 0.3s ease;
+    transition: margin-left 0.3s ease, transform 0.3s ease;
     position: relative;
     box-sizing: border-box;
 }
 
+/* Pannello chiuso (computer): esce di 400px a sinistra e libera davvero lo spazio,
+   così la mappa e la foto occupano tutta la larghezza. */
 .sidebar.collapsed {
-    transform: translateX(-100%);
-    min-width: 0;
-    width: 0;
+    margin-left: -400px;
 }
 
 .sidebar-header {
@@ -58,7 +58,7 @@ html, body {
     box-sizing: border-box;
 }
 
-/* Pulsante hamburger per aprire/chiudere la sidebar */
+/* Linguetta per aprire/chiudere la sidebar (computer) */
 .sidebar-toggle-btn {
     position: absolute;
     top: 15px;
@@ -74,37 +74,122 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: left 0.3s ease;
 }
 
-.sidebar.collapsed ~ .sidebar-toggle-btn {
-    left: 15px;
-}
-
-/* Split Screen: Mappa e Street View divisi rigorosamente al 50% e forzati visibili */
+/* Mappa e foto affiancate */
 #split-container {
     display: flex;
     flex: 1;
     height: 100%;
     width: 100%;
+    min-width: 0;
     position: relative;
     overflow: hidden;
 }
 
 #map {
-    width: 50%;
+    flex: 1 1 0;
+    min-width: 0;
     height: 100%;
-    flex: 1;
     position: relative;
 }
 
-#pano {
-    width: 50%;
+#foto-area {
+    flex: 1 1 0;
+    min-width: 0;
     height: 100%;
-    flex: 1;
     position: relative;
     border-left: 2px solid #fff;
+    overflow: hidden;
 }
+
+#pano, #mly {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+}
+
+#foto-area.mostra-google #mly { visibility: hidden; }
+#foto-area.mostra-mly #pano { visibility: hidden; }
+
+#foto-chip {
+    position: absolute;
+    top: 10px;
+    right: 58px;
+    z-index: 5;
+    background: rgba(255,255,255,0.94);
+    border: none;
+    border-radius: 18px;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: #202124;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+    cursor: pointer;
+}
+
+#foto-msg {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 34px;
+    z-index: 5;
+    background: rgba(32,33,36,0.9);
+    color: #fff;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    text-align: center;
+    display: none;
+}
+
+/* Messaggi brevi in alto */
+#toast {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10001;
+    max-width: calc(100vw - 32px);
+    background: rgba(32,33,36,0.94);
+    color: #fff;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 14px;
+    text-align: center;
+    display: none;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+}
+
+/* Pulsante "+ Tappa" sulla mappa (solo telefono, vedi sotto) */
+.map-tappa-btn {
+    margin: 10px;
+    background: #fff;
+    border: none;
+    border-radius: 18px;
+    padding: 9px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #1a73e8;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.35);
+    cursor: pointer;
+    display: none;
+}
+.map-tappa-btn.attivo { background: #1a73e8; color: #fff; }
+
+/* Suggerimento per la prima volta */
+#hint-mobile {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 70px;
+    z-index: 25;
+    background: #fff;
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+    font-size: 14px;
+    color: #202124;
+}
+#hint-mobile ul { margin: 8px 0 12px; padding-left: 20px; line-height: 1.5; }
 
 /* Componenti form */
 .travel-modes-container {
@@ -187,3 +272,126 @@ html, body {
 
 .text-btn { width: 100%; margin-bottom: 10px; text-align: left; }
 .icon-btn { background: none; border: none; cursor: pointer; border-radius: 50%; padding: 5px; }
+
+/* Tappe intermedie */
+.tappa-row { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.tappa-row .input-container { background: #fff; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; }
+.tappa-input { border: none; outline: none; font-size: 14px; }
+.btn-remove-tappa {
+    background: #f1f3f4; border: none; border-radius: 50%;
+    width: 30px; height: 30px; font-size: 18px; line-height: 1; cursor: pointer; color: #5f6368;
+}
+
+.route-info-box { margin: 8px 0; font-size: 14px; color: #202124; }
+.post-calc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Scelta della fonte delle foto */
+.foto-box {
+    margin-top: 15px;
+    padding: 10px 12px;
+    border: 1px solid #dadce0;
+    border-radius: 8px;
+    background: #f8f9fa;
+}
+.foto-box-title { font-weight: 600; font-size: 14px; color: #202124; margin-bottom: 8px; }
+.seg { display: flex; gap: 0; margin-bottom: 8px; }
+.seg-btn {
+    flex: 1; padding: 9px 8px; font-size: 14px; cursor: pointer;
+    background: #fff; color: #5f6368; border: 1px solid #dadce0;
+}
+.seg-btn:first-child { border-radius: 6px 0 0 6px; }
+.seg-btn:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.seg-btn.attivo { background: #e8f0fe; color: #1a73e8; border-color: #1a73e8; font-weight: 600; }
+.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #3c4043; }
+#mly-token-box { display: flex; gap: 6px; margin-top: 8px; }
+#mly-token { flex: 1; min-width: 0; padding: 8px; font-size: 14px; border: 1px solid #dadce0; border-radius: 4px; }
+.foto-nota { font-size: 12px; color: #5f6368; margin-top: 6px; }
+
+/* La tendina dei suggerimenti di Google deve stare sopra il pannello */
+.pac-container { z-index: 10000 !important; }
+
+/* Barra comandi: nascosta sul computer */
+#mobile-bar { display: none; }
+#hint-mobile { display: none !important; }
+
+/* ===== TELEFONO E SCHERMI STRETTI ===== */
+@media (max-width: 800px) {
+    #app-container {
+        flex-direction: column;
+        height: 100vh !important;
+        height: 100dvh !important;
+    }
+
+    /* Il pannello copre la schermata invece di stare accanto: da chiuso non occupa spazio. */
+    .sidebar {
+        position: absolute;
+        top: 0; left: 0; bottom: 0;
+        width: 100%;
+        min-width: 0;
+        height: auto;
+        z-index: 30;
+        box-shadow: none;
+        margin-left: 0;
+    }
+    .sidebar.collapsed {
+        margin-left: 0;
+        transform: translateX(-100%);
+        visibility: hidden;
+        transition: transform 0.25s ease, visibility 0s linear 0.25s;
+    }
+    .controls-content { padding: 16px; padding-bottom: 40px; }
+    #sidebar-toggle { display: none !important; }
+
+    /* Mappa e foto una sopra l'altra */
+    #split-container { flex-direction: column; flex: 1 1 0; min-height: 0; }
+    #map, #foto-area { width: 100%; height: auto; flex: 1 1 0; min-height: 0; }
+    #foto-area { border-left: none; border-top: 2px solid #fff; }
+    .vista-foto #map { flex: 0 0 0; overflow: hidden; }
+    .vista-mappa #foto-area { flex: 0 0 0; overflow: hidden; border-top: none; }
+
+    /* Barra comandi sempre visibile in basso */
+    #mobile-bar {
+        display: flex;
+        flex: 0 0 auto;
+        height: 58px;
+        background: #fff;
+        border-top: 1px solid #dadce0;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        z-index: 20;
+    }
+    .mb-btn {
+        flex: 1;
+        background: none;
+        border: none;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1px;
+        color: #3c4043;
+        min-height: 48px;
+        padding: 4px 2px;
+        cursor: pointer;
+    }
+    .mb-btn small { font-size: 11px; line-height: 1.1; }
+    .mb-btn .material-icons { font-size: 26px; }
+    .mb-play { color: #1a73e8; }
+    .mb-btn.attivo { color: #d93025; }
+    .mb-btn:active { background: #f1f3f4; }
+
+    /* Controlli play del pannello: sul telefono ci sono già nella barra */
+    .play-desktop { display: none !important; }
+
+    /* Bersagli grandi e niente zoom automatico sui campi di testo (iPhone) */
+    .input-row-gmaps input, .tappa-input, #mly-token { font-size: 16px; }
+    .travel-mode-btn { padding: 12px 22px; }
+    .primary-btn, .secondary-btn, .text-btn { padding: 13px 14px; font-size: 15px; }
+    .icon-btn { padding: 10px; }
+    .btn-remove-tappa { width: 40px; height: 40px; }
+    .seg-btn { padding: 12px 8px; font-size: 15px; }
+
+    .map-tappa-btn { display: block; }
+    #hint-mobile { display: block !important; }
+    #hint-mobile.nascosto { display: none !important; }
+    #foto-chip { padding: 9px 12px; }
+}

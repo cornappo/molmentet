@@ -2,6 +2,7 @@
 <html lang="it">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Mappa e Street View - Accesso Riservato</title>
     <link rel="stylesheet" href="style.css">
     <!-- Google Material Icons -->
@@ -13,26 +14,26 @@
 
     <!-- SCHERMATA DI LOGIN (Visibile solo se non autenticati) -->
     <div id="login-screen" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; background: #f8f9fa; font-family: Arial, sans-serif; position: fixed; top: 0; left: 0; width: 100vw; z-index: 9999;">
-        <div style="background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); text-align: center; max-width: 400px; width: 100%;">
+        <div style="background: white; padding: 40px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); text-align: center; max-width: 400px; width: 100%; box-sizing: border-box;">
             <span class="material-icons" style="font-size: 48px; color: #1a73e8; margin-bottom: 16px;">lock_person</span>
             <h2 style="margin-bottom: 8px; color: #202124;">Area Riservata</h2>
             <p style="color: #5f6368; font-size: 14px; margin-bottom: 24px;">Effettua l'accesso con un account autorizzato per utilizzare l'applicazione.</p>
-            
+
             <!-- Pulsante Google Login -->
             <div id="google-login-btn-container" style="display: flex; justify-content: center;"></div>
-            
+
             <div id="login-error" style="color: #d93025; font-size: 13px; margin-top: 15px;"></div>
         </div>
     </div>
 
     <!-- CONTENITORE PRINCIPALE DELL'APP (Nascosto finché non si effettua il login) -->
-    <div id="app-container" style="display: none; width: 100vw; height: 100vh; position: relative;">
-        
+    <div id="app-container" class="vista-split" style="display: none; width: 100vw; height: 100vh; position: relative;">
+
         <!-- Pannello Laterale Sinistro -->
         <div id="sidebar" class="sidebar">
             <div class="sidebar-header">
-                <h3>Indicazioni stradali</h3>
-                <button class="icon-btn" onclick="toggleSidebar()" title="Chiudi riquadro"><span class="material-icons">close</span></button>
+                <h3>Percorso</h3>
+                <button class="icon-btn" onclick="toggleSidebar()" title="Chiudi riquadro" aria-label="Chiudi"><span class="material-icons">close</span></button>
             </div>
 
             <div class="controls-content">
@@ -43,7 +44,7 @@
                     <button class="travel-mode-btn" onclick="setTravelMode('BICYCLING', this)" title="In bicicletta" style="display:none;"></button>
                 </div>
                 <input type="hidden" id="travel-mode" value="DRIVING">
-                
+
                 <!-- Input Partenza e Arrivo -->
                 <div class="route-inputs-box">
                     <div class="input-row-gmaps">
@@ -62,8 +63,8 @@
                     </div>
                 </div>
 
-                <button id="submit-route" class="primary-btn" onclick="calcolaPercorso()">Calcola Percorso</button>
-                
+                <button id="submit-route" class="primary-btn" onclick="calcolaPercorso(true)">Calcola Percorso</button>
+
                 <div id="route-info" class="route-info-box" style="display:none;">
                     <b>Distanza:</b> <span id="info-distanza">0 km</span><br>
                     <span id="info-dislivello">Dislivello: ~0m</span>
@@ -74,10 +75,26 @@
                     <button class="secondary-btn" onclick="mostraPulsanteCalcola()">Modifica</button>
                 </div>
 
+                <!-- Fonte delle foto della strada -->
+                <div class="foto-box" id="foto-box">
+                    <div class="foto-box-title">Foto della strada</div>
+                    <div class="seg">
+                        <button id="seg-google" class="seg-btn attivo" onclick="impostaFonteFoto('google')">Google</button>
+                        <button id="seg-mly" class="seg-btn" onclick="impostaFonteFoto('mapillary')">Mapillary</button>
+                    </div>
+                    <label class="chk"><input type="checkbox" id="chk-fallback" checked onchange="impostaFallback(this.checked)"> Se Mapillary non ha foto, usa Google</label>
+                    <div id="mly-token-box" style="display:none;">
+                        <input type="text" id="mly-token" placeholder="Incolla qui il token Mapillary" autocomplete="off" autocapitalize="off" spellcheck="false">
+                        <button class="secondary-btn" onclick="salvaTokenMapillary()">Salva</button>
+                    </div>
+                    <div class="foto-nota" id="foto-nota"></div>
+                    <div class="foto-nota" id="uso-oggi"></div>
+                </div>
+
                 <!-- Box Importazione GPX e My Maps -->
                 <div class="gpx-import-box" style="margin-top: 15px; display: flex; flex-direction: column; gap: 8px;">
                     <label class="file-label secondary-btn" style="text-align: center; cursor: pointer; background: #f1f3f4; padding: 8px; border-radius: 4px; display: block; border: 1px solid #dadce0;">
-                        📁 Importa GPX (Percorso) 
+                        📁 Importa GPX (Percorso)
                         <input type="file" id="gpx-file" accept=".gpx" onchange="importaGPX(event)" style="display:none;">
                     </label>
                     <button class="secondary-btn" onclick="apriMyMaps()"><span class="material-icons" style="font-size: 16px; vertical-align: middle;">map</span> Apri My Maps</button>
@@ -87,19 +104,48 @@
                 <div id="user-info" style="margin-top: 15px; display: none; align-items: center; justify-content: space-between; font-size: 13px; background: #f1f3f4; padding: 8px; border-radius: 4px;"></div>
             </div>
 
-            <!-- Linguetta laterale -->
-            <button id="sidebar-toggle" class="sidebar-toggle-btn" onclick="toggleSidebar()" title="Apri riquadro">
+            <!-- Linguetta laterale (solo computer) -->
+            <button id="sidebar-toggle" class="sidebar-toggle-btn" onclick="toggleSidebar()" title="Apri/chiudi riquadro" aria-label="Apri o chiudi il riquadro">
                 <span class="material-icons" id="toggle-icon-symbol">chevron_left</span>
             </button>
         </div>
 
-        <!-- Mappa e Street View -->
+        <!-- Mappa e foto della strada -->
         <div id="split-container">
             <div id="map"></div>
-            <div id="pano"></div>
+            <div id="foto-area" class="mostra-google">
+                <div id="pano"></div>
+                <div id="mly"></div>
+                <button id="foto-chip" onclick="cambiaFonteFoto()" title="Cambia la fonte delle foto">📷 <span id="foto-chip-txt">Google Street View</span> ⇄</button>
+                <div id="foto-msg"></div>
+            </div>
+        </div>
+
+        <!-- Barra comandi (solo telefono) -->
+        <nav id="mobile-bar" aria-label="Comandi">
+            <button class="mb-btn" onclick="toggleSidebar()"><span class="material-icons">directions</span><small>Percorso</small></button>
+            <button class="mb-btn" onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
+            <button class="mb-btn mb-play btn-play" onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
+            <button class="mb-btn" onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
+            <button class="mb-btn" id="mb-vista" onclick="cambiaVistaMobile()"><span class="material-icons">view_agenda</span><small>Mappa+foto</small></button>
+        </nav>
+
+        <!-- Suggerimento per la prima volta (solo telefono) -->
+        <div id="hint-mobile" style="display:none;">
+            <b>Come si usa</b>
+            <ul>
+                <li><b>Percorso</b>: scegli partenza e arrivo.</li>
+                <li><b>Tocca la mappa</b> per portare la foto in quel punto.</li>
+                <li><b>Tieni premuto</b> sulla mappa per un'anteprima.</li>
+                <li><b>Riproduci</b> o le frecce scorrono lungo il percorso.</li>
+                <li><b>Vista</b> alterna mappa+foto, solo foto, solo mappa.</li>
+            </ul>
+            <button class="primary-btn" onclick="chiudiHint()">Ho capito</button>
         </div>
 
     </div>
+
+    <div id="toast" role="status" aria-live="polite"></div>
 
     <script src="script.js" defer></script>
 </body>

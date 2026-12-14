@@ -11,7 +11,8 @@ app.use(express.static(path.join(__dirname)));
 
 // Endpoint per fornire la chiave al frontend in sicurezza
 app.get('/api/config', (req, res) => {
-    res.json({ apiKey: MAPS_API_KEY });
+    // MAPILLARY_TOKEN è facoltativo: se non è impostato su Render, l'app chiede il token nella pagina.
+    res.json({ apiKey: MAPS_API_KEY, mapillaryToken: process.env.MAPILLARY_TOKEN || null });
 });
 
 // Endpoint protetto per il calcolo dei percorsi (Directions API)
