@@ -1,11 +1,11 @@
 /* =====================================================================
-   COMANDI DA GIOCO, FRECCE DEI BIVI E «VIAGGIO NEL TEMPO»
+   COMANDI DA GIOCO, FRECCE STILE STREET VIEW E «VIAGGIO NEL TEMPO»
    Si carica dopo script.js e usa le sue funzioni (passoLibero, mostraImmagineMapillary, ...).
 
-   - Joystick sullo schermo (su = avanti, giù = indietro, ai lati = gira), tasto Corri e mezzo giro.
-   - Tastiera: W A S D, Maiusc per correre, R mezzo giro.
-   - Facoltativo: inclinare il telefono come un volante (solo per girare).
-   - Sulle foto Mapillary le frecce dei bivi sono grandi e sempre visibili.
+   - Telefono: si guida inclinandolo, come nei giochi di corse (avanti, indietro, destra, sinistra).
+     In alternativa joystick sullo schermo. Mappa in un piccolo «occhiello»: toccandola si ingrandisce.
+   - Computer: W A S D (Maiusc per correre) e pulsanti Avanti/Indietro da tenere premuti.
+   - Sulle foto Mapillary le frecce dei bivi sono appoggiate a terra, come in Street View.
    - Il tasto con l'anno apre «Viaggia nel tempo»: si sceglie l'anno delle foto.
    Si va avanti senza bloccarsi: curve, rotonde e tratti senza foto vengono superati da script.js.
    ===================================================================== */
@@ -18,39 +18,37 @@
     /* ---------------- Funzioni pure (provate nei test) ---------------- */
 
     // Posizione (in %) della freccia di un bivio rispetto allo sguardo. rel: gradi, + = destra.
-    // centrale: con il joystick le frecce restano nella fascia di mezzo, lontano dai pulsanti.
+    // Le frecce stanno su un'ellisse appoggiata a terra attorno a chi guarda: quelle davanti sono più
+    // lontane (alte e piccole), quelle dietro più vicine (basse e grandi). centrale: strette, per lasciare
+    // libero l'angolo dell'indicatore o del joystick.
     function posizioneBivio(rel, centrale) {
-        const a = Math.abs(rel), segno = rel < 0 ? -1 : 1;
-        const largh = centrale ? 17 : 40;
-        const yDavanti = centrale ? 38 : 66;
-        if (a <= 100) return { x: 50 + clamp(rel, -80, 80) / 80 * largh, y: yDavanti, dietro: false };
-        const t = (a - 100) / 80;
-        return { x: 50 + segno * (1 - t) * largh, y: yDavanti + (centrale ? 17 : 17), dietro: true };
+        const r = rel * Math.PI / 180;
+        const rx = centrale ? 17 : 24, ry = 9, yc = centrale ? 64 : 72;
+        return { x: 50 + rx * Math.sin(r), y: yc - ry * Math.cos(r), dietro: Math.abs(rel) > 100, scala: 0.92 - 0.17 * Math.cos(r) };
     }
 
+    // Solo per chi usa il lettore schermo: la freccia non porta scritte.
     function etichettaBivio(rel) {
         const a = Math.abs(rel);
         if (a >= 40 && a <= 140) return rel < 0 ? 'Gira a sinistra' : 'Gira a destra';
         if (a > 140) return 'Indietro';
-        return '';
+        return 'Vai avanti';
     }
 
-    // Distanza minima tra le frecce di una stessa fila (valori ordinati in %).
-    function spaziaX(xs, minimo, lo, hi) {
-        const n = xs.length;
-        if (!n) return [];
-        const m = n > 1 ? Math.min(minimo, (hi - lo) / (n - 1)) : minimo;
-        const r = xs.map((x) => clamp(x, lo, hi));
-        for (let i = 1; i < n; i++) if (r[i] - r[i - 1] < m) r[i] = r[i - 1] + m;
-        if (r[n - 1] > hi) {
-            const e = r[n - 1] - hi;
-            for (let i = 0; i < n; i++) r[i] -= e;
-        }
-        if (r[0] < lo) {
-            const e = lo - r[0];
-            for (let i = 0; i < n; i++) r[i] += e;
-        }
-        return r;
+    // Inclinazione (gradi, rispetto alla posizione di partenza) → comando.
+    // Sterzo: zona morta di 6°, pieno a 28°.
+    function curvaSterzo(d) {
+        const a = Math.abs(d);
+        if (a < 6) return 0;
+        const v = Math.min(1, (a - 6) / 22);
+        return d < 0 ? -v : v;
+    }
+    // Avanti/indietro: zona morta di 7°, normale fino a 25°, oltre si corre (fino a 1,8). Indietro al massimo -1.
+    function curvaAvanti(d) {
+        const a = Math.abs(d);
+        if (a < 7) return 0;
+        if (d < 0) return -Math.min(1, (a - 7) / 18);
+        return a <= 25 ? (a - 7) / 18 : 1 + 0.8 * Math.min(1, (a - 25) / 20);
     }
 
     // Tra i candidati (già con punteggio p, più basso = meglio) tiene al massimo 'max' direzioni
@@ -86,14 +84,14 @@
         return Array.from(s).sort((x, y) => y - x);
     }
 
-    window.molmentetComandi = { posizioneBivio, etichettaBivio, spaziaX, scegliBivi, intervalloPasso, zonaMorta, anniDa };
+    window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa };
 
     /* ---------------- Ingressi ---------------- */
     const ingresso = {
         joyX: 0, joyY: 0,
         su: false, giu: false, sx: false, dx: false, shift: false,
         btnAvanti: false, btnIndietro: false, corri: false,
-        tilt: 0
+        tilt: 0, tiltF: 0
     };
     let vel = 0;                 // velocità attuale: da -1.8 a 1.8
     let timer = null;
@@ -119,7 +117,9 @@
         t = clamp(t + ingresso.tilt, -1, 1);
         const corri = ingresso.shift || ingresso.corri;
         if (ingresso.corri && Math.abs(f) < 0.2) f = 1;     // tenendo Corri si va avanti
-        return { f: f, t: t, corri: corri };
+        let v = f * (corri ? 1.8 : 1);
+        if (Math.abs(ingresso.tiltF) > Math.abs(v)) v = ingresso.tiltF;   // inclinando il telefono
+        return { v: v, t: t, corri: Math.abs(v) > 1.05 };
     }
 
     function avviso(txt) {
@@ -145,7 +145,7 @@
     function tick() {
         if (!pronto()) return;
         const L = lettura();
-        const bersaglio = L.f * (L.corri ? 1.8 : 1);
+        const bersaglio = L.v;
         // Accelera in fretta, frena dolcemente
         vel += (bersaglio - vel) * (Math.abs(bersaglio) > Math.abs(vel) ? 0.25 : 0.12);
         if (Math.abs(bersaglio) < 0.15 && Math.abs(vel) < 0.12) vel = 0;
@@ -260,6 +260,23 @@
         }
     }
 
+    // Dove mancano le foto: la foto attuale si avvicina piano e il pallino sulla mappa corre fino alla
+    // prossima foto; poi arriva quella nuova. Così non sembra di saltare.
+    window.scivolaGap = async function (da, a) {
+        const area = $('foto-area');
+        if (area) area.classList.add('scivola');
+        const passi = 10;
+        for (let i = 1; i <= passi; i++) {
+            await new Promise((r) => setTimeout(r, 75));
+            try {
+                const p = new google.maps.LatLng(da.lat + (a.lat - da.lat) * i / passi, da.lng + (a.lng - da.lng) * i / passi);
+                if (markerGiallo && markerGiallo.setPosition) markerGiallo.setPosition(p);
+                if (map && map.setCenter) map.setCenter(p);
+            } catch (e) { /* ignorato */ }
+        }
+        if (area) area.classList.remove('scivola');
+    };
+
     // Piccolo zoom quando arriva la foto nuova: dà l'idea di muoversi
     let animT = null;
     window.animaAvanzamento = function (verso) {
@@ -307,7 +324,7 @@
 
     function joyAttivo() {
         const a = $('foto-area');
-        return !!a && a.classList.contains('con-joy');
+        return !!a && (a.classList.contains('con-joy') || a.classList.contains('con-tilt'));
     }
 
     async function aggiornaBivi() {
@@ -350,6 +367,11 @@
         aggiornaAnnoUI();
     }
 
+    // Chevron bianco con un contorno scuro, come le frecce di Street View
+    const CHEVRON = '<svg viewBox="0 0 64 64" aria-hidden="true">'
+        + '<path d="M10 46 L32 20 L54 46" fill="none" stroke="rgba(0,0,0,0.38)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>'
+        + '<path d="M10 46 L32 20 L54 46" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
     function disegnaBivi() {
         const box = $('bivi-foto');
         if (!box) return;
@@ -358,14 +380,12 @@
             const bt = document.createElement('button');
             bt.type = 'button';
             bt.className = 'bivio';
-            const ic = document.createElement('span');
-            ic.className = 'material-icons';
-            ic.textContent = 'navigation';
-            const et = document.createElement('small');
-            bt.appendChild(ic);
-            bt.appendChild(et);
+            const sv = document.createElement('span');
+            sv.className = 'sv';
+            sv.innerHTML = CHEVRON;
+            bt.appendChild(sv);
             bt.addEventListener('click', (e) => { e.stopPropagation(); passoAFoto(b); });
-            b.el = bt; b.ic = ic; b.et = et;
+            b.el = bt; b.sv = sv;
             box.appendChild(bt);
         }
         posizionaBivi();
@@ -374,28 +394,15 @@
     function posizionaBivi() {
         rafBivi = 0;
         const centrale = joyAttivo();
-        const file = { davanti: [], dietro: [] };
         for (const b of biviCorrenti) {
             b.rel = diffFirmata(b.dir, bearingVista);
-            b.pos = posizioneBivio(b.rel, centrale);
-            (b.pos.dietro ? file.dietro : file.davanti).push(b);
-        }
-        for (const fila of [file.davanti, file.dietro]) {
-            fila.sort((a, b) => a.pos.x - b.pos.x);
-            const xs = spaziaX(fila.map((b) => b.pos.x), centrale ? 15 : 17, centrale ? 28 : 9, centrale ? 72 : 91);
-            fila.forEach((b, i) => { b.pos.x = xs[i]; });
-        }
-        for (const b of biviCorrenti) {
-            const a = Math.abs(b.rel);
-            const lato = a >= 40 && a <= 140;
-            b.el.className = 'bivio' + (b.pos.dietro ? ' dietro' : '') + (lato ? ' lato' : '');
-            b.el.style.left = b.pos.x + '%';
-            b.el.style.top = b.pos.y + '%';
-            b.ic.style.transform = b.pos.dietro ? 'rotate(180deg)' : 'rotate(' + clamp(b.rel, -90, 90) + 'deg)';
-            const t = etichettaBivio(b.rel);
-            b.et.textContent = t;
-            b.et.style.display = t ? '' : 'none';
-            b.el.setAttribute('aria-label', t || 'Vai avanti');
+            const p = posizioneBivio(b.rel, centrale);
+            b.el.style.left = p.x + '%';
+            b.el.style.top = p.y + '%';
+            b.el.style.zIndex = String(Math.round(p.y));
+            b.sv.style.setProperty('--rot', b.rel.toFixed(1) + 'deg');
+            b.sv.style.setProperty('--sc', p.scala.toFixed(2));
+            b.el.setAttribute('aria-label', etichettaBivio(b.rel));
         }
     }
 
@@ -404,10 +411,17 @@
         rafBivi = requestAnimationFrame(posizionaBivi);
     }
 
+    // Freccia al centro dell'occhiello: indica dove si guarda (la mappa ha il nord in alto)
+    function aggiornaFreccia(gradi) {
+        const f = $('mappa-freccia');
+        if (f && typeof gradi === 'number') f.style.transform = 'rotate(' + gradi.toFixed(1) + 'deg)';
+    }
+
     window.comandiViewerPronto = function (v) {
         v.on('bearing', (e) => {
             if (e && typeof e.bearing === 'number') {
                 bearingVista = e.bearing;
+                aggiornaFreccia(e.bearing);
                 richiediPosiziona();
             }
         });
@@ -618,94 +632,236 @@
         });
     }
 
-    /* ---------------- Inclinare il telefono (facoltativo, solo per girare) ---------------- */
-    let neutro = null;
+    /* ---------------- Guida inclinando il telefono (come nei giochi di corse) ---------------- */
+    // Si inclina il telefono: a destra/sinistra si gira, in avanti si cammina, più in là si corre,
+    // all'indietro si torna indietro. La posizione di partenza è quella in cui si tiene il telefono
+    // quando si attiva (o quando si tocca «ricentra»). Si usa il sensore di gravità del telefono.
+    const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    let riceviEventi = false;   // il sensore sta davvero mandando dati
     let tiltAttivo = false;
     let tiltInvertito = false;
+    let joyScelto = false;
+    let neutro = null;           // {r, p}: sterzo e avanti/indietro a telefono fermo
+    let campioni = [];
+    let filtro = null;
+
+    function ricentra() {
+        neutro = null; campioni = []; filtro = null;
+        ingresso.tilt = 0; ingresso.tiltF = 0;
+        aggiornaIndicatore(0, 0);
+    }
+
+    function aggiornaIndicatore(t, f) {
+        const m = $('joy-stick');
+        if (!m || !tiltAttivo) return;
+        m.style.transform = 'translate(' + (t * 40) + 'px,' + (-clamp(f, -1, 1) * 40) + 'px)';
+    }
 
     function onMovimento(e) {
         const a = e.accelerationIncludingGravity;
-        if (!a || a.x == null || a.y == null) return;
+        if (!a || a.x == null || a.y == null || a.z == null) return;
+        riceviEventi = true;
+        const k = IOS ? -1 : 1;                       // su iOS i segni sono opposti
+        const gx = k * a.x, gy = k * a.y, gz = k * a.z;
         const ang = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
         const o = ((ang % 360) + 360) % 360;
-        let sx;
-        if (o === 90) sx = -a.y;
-        else if (o === 180) sx = -a.x;
-        else if (o === 270) sx = a.y;
-        else sx = a.x;
-        let gradi = -Math.asin(clamp(sx / 9.81, -1, 1)) * 180 / Math.PI;
-        if (/iPhone|iPad|iPod/.test(navigator.userAgent)) gradi = -gradi;   // iOS ha il segno opposto
-        if (tiltInvertito) gradi = -gradi;
-        if (neutro === null) neutro = gradi;
-        const d = gradi - neutro;
-        const m = Math.abs(d);
-        ingresso.tilt = m < 6 ? 0 : (d < 0 ? -1 : 1) * Math.min(1, (m - 6) / 22);
-        if (ingresso.tilt) avvia();
+        let sx, sy;                                   // gravità secondo lo schermo: destra e alto
+        if (o === 90) { sx = -gy; sy = gx; }
+        else if (o === 180) { sx = -gx; sy = -gy; }
+        else if (o === 270) { sx = gy; sy = -gx; }
+        else { sx = gx; sy = gy; }
+        let roll = -Math.asin(clamp(sx / 9.81, -1, 1)) * 180 / Math.PI;     // + = destra
+        if (tiltInvertito) roll = -roll;
+        const pitch = Math.atan2(gz, sy) * 180 / Math.PI;                    // + = parte alta lontana da chi guarda
+        if (!filtro) filtro = { r: roll, p: pitch };
+        else { filtro.r += (roll - filtro.r) * 0.3; filtro.p += (pitch - filtro.p) * 0.3; }
+        if (neutro === null) {
+            campioni.push({ r: filtro.r, p: filtro.p });
+            if (campioni.length >= 10) {
+                neutro = { r: campioni.reduce((x, c) => x + c.r, 0) / campioni.length, p: campioni.reduce((x, c) => x + c.p, 0) / campioni.length };
+            }
+            return;
+        }
+        ingresso.tilt = curvaSterzo(filtro.r - neutro.r);
+        ingresso.tiltF = curvaAvanti(filtro.p - neutro.p);
+        aggiornaIndicatore(ingresso.tilt, ingresso.tiltF);
+        if (ingresso.tilt || ingresso.tiltF) avvia();
     }
 
-    async function impostaTilt(on) {
+    function aggiornaClassi() {
+        const area = $('foto-area');
+        if (area) {
+            area.classList.toggle('con-tilt', tiltAttivo);
+            area.classList.toggle('con-joy', joyScelto && !tiltAttivo);
+        }
+        const b = $('mb-tilt');
+        if (b) b.classList.toggle('acceso', tiltAttivo);
+        const ct = $('chk-tilt');
+        if (ct) ct.checked = tiltAttivo;
+        const m = $('joy-stick');
+        if (m) m.style.transform = '';
+        richiediPosiziona();
+    }
+
+    // Su iPhone (e in alcuni browser) i sensori chiedono il permesso, e solo dopo un tocco
+    async function chiediPermesso() {
+        if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
+            try { return (await DeviceMotionEvent.requestPermission()) === 'granted'; } catch (e) { return false; }
+        }
+        return true;
+    }
+
+    async function impostaTilt(on, senzaPermesso) {
         if (on === tiltAttivo) return true;
         if (on) {
-            try {
-                if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
-                    const r = await DeviceMotionEvent.requestPermission();
-                    if (r !== 'granted') { mostraMessaggio('Il telefono non ha dato il permesso per i sensori.', 4000); return false; }
-                }
-            } catch (e) {
-                mostraMessaggio('Non riesco ad attivare i sensori del telefono.', 4000);
+            if (!senzaPermesso && !(await chiediPermesso())) {
+                mostraMessaggio('Il telefono non ha dato il permesso per i sensori.', 4000);
                 return false;
             }
-            neutro = null;
+            ricentra();
             window.addEventListener('devicemotion', onMovimento);
             tiltAttivo = true;
         } else {
             window.removeEventListener('devicemotion', onMovimento);
             tiltAttivo = false;
-            ingresso.tilt = 0;
-            neutro = null;
+            ingresso.tilt = 0; ingresso.tiltF = 0;
+            neutro = null; campioni = []; filtro = null;
         }
+        aggiornaClassi();
         return true;
     }
 
-    function iniziaImpostazioni() {
-        const area = $('foto-area');
-        const chk = $('chk-joy');
-        const salvato = lsGet('molmentet_joy');
-        const tocco = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-        const joy = salvato === '1' ? true : salvato === '0' ? false : tocco;
-        if (area) area.classList.toggle('con-joy', joy);
-        if (chk) {
-            chk.checked = joy;
-            chk.addEventListener('change', () => {
-                lsSet('molmentet_joy', chk.checked ? '1' : '0');
-                if (area) area.classList.toggle('con-joy', chk.checked);
-                richiediPosiziona();
+    /* ---------------- Mappa in un «occhiello» (telefono) ---------------- */
+    function mappaGrande() {
+        const a = $('app-container');
+        return !!a && a.classList.contains('mappa-grande');
+    }
+
+    function opzioniMappa() {
+        if (!pronto()) return;
+        try {
+            if (!isMobile()) {
+                map.setOptions({ disableDefaultUI: false, streetViewControl: false, gestureHandling: 'auto', keyboardShortcuts: true, clickableIcons: true });
+            } else {
+                const g = mappaGrande();
+                map.setOptions({ disableDefaultUI: !g, streetViewControl: false, gestureHandling: g ? 'greedy' : 'none', keyboardShortcuts: g, clickableIcons: g });
+            }
+        } catch (e) { /* ignorato */ }
+    }
+
+    function centraMappa() {
+        if (!pronto()) return;
+        try {
+            google.maps.event.trigger(map, 'resize');
+            const p = markerGiallo && markerGiallo.getPosition ? markerGiallo.getPosition() : null;
+            if (p) map.setCenter(p);
+            if (isMobile()) map.setZoom(mappaGrande() ? 15 : 17);
+        } catch (e) { /* ignorato */ }
+    }
+
+    function impostaMappaGrande(g) {
+        const app = $('app-container');
+        if (!app) return;
+        app.classList.toggle('mappa-grande', !!g);
+        opzioniMappa();
+        if (typeof aggiornaLayout === 'function') aggiornaLayout();
+        setTimeout(centraMappa, 350);
+    }
+
+    window.comandiMappaPronta = function () {
+        opzioniMappa();
+        try {
+            if (panorama && panorama.addListener) {
+                panorama.addListener('pov_changed', () => {
+                    if (fotoVisibile === 'google') aggiornaFreccia(panorama.getPov().heading);
+                });
+            }
+        } catch (e) { /* ignorato */ }
+        setTimeout(centraMappa, 400);
+        try {
+            map.addListener('click', () => {
+                // Toccato un punto sulla mappa grande: la foto va lì e la mappa torna piccola
+                if (mappaGrande() && currentRoutePath.length === 0) setTimeout(() => impostaMappaGrande(false), 300);
+            });
+        } catch (e) { /* ignorato */ }
+    };
+
+    function iniziaMappa() {
+        const tocco = $('mappa-tocco'), chiudi = $('mappa-chiudi');
+        if (tocco) tocco.addEventListener('click', () => impostaMappaGrande(true));
+        if (chiudi) chiudi.addEventListener('click', () => impostaMappaGrande(false));
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mappaGrande()) impostaMappaGrande(false); });
+        if (MOBILE_MQ && MOBILE_MQ.addEventListener) {
+            MOBILE_MQ.addEventListener('change', () => {
+                const app = $('app-container');
+                if (app && !isMobile()) app.classList.remove('mappa-grande');
+                opzioniMappa();
+                setTimeout(centraMappa, 350);
             });
         }
+    }
+
+    function iniziaImpostazioni() {
+        const tocco = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        const sensori = typeof window.DeviceMotionEvent !== 'undefined' && tocco;
+
+        // Joystick sullo schermo: di base sui telefoni, ma solo quando non si guida inclinando
+        const salvato = lsGet('molmentet_joy');
+        joyScelto = salvato === '1' ? true : salvato === '0' ? false : tocco;
+        const chk = $('chk-joy');
+        if (chk) {
+            chk.checked = joyScelto;
+            chk.addEventListener('change', () => {
+                joyScelto = chk.checked;
+                lsSet('molmentet_joy', joyScelto ? '1' : '0');
+                aggiornaClassi();
+            });
+        }
+        aggiornaClassi();
+
         // Inclinazione: solo dove il telefono ha i sensori
-        if (typeof window.DeviceMotionEvent !== 'undefined' && tocco) {
-            const riga = $('riga-tilt'), inv = $('riga-tilt-inv'), cal = $('btn-tilt-calibra');
-            const mostra = (v) => { if (inv) inv.style.display = v ? '' : 'none'; if (cal) cal.style.display = v ? '' : 'none'; };
+        if (sensori) {
+            tiltInvertito = lsGet('molmentet_tilt_inv') === '1';
+            const riga = $('riga-tilt'), inv = $('riga-tilt-inv'), cal = $('btn-tilt-calibra'), bt = $('mb-tilt');
             if (riga) riga.style.display = '';
+            if (inv) inv.style.display = '';
+            if (cal) cal.style.display = '';
+            if (bt) bt.style.display = '';
+            const cambia = async (on) => {
+                const ok = await impostaTilt(on);
+                if (ok) lsSet('molmentet_tilt', on ? '1' : '0');
+                return ok;
+            };
             const ct = $('chk-tilt');
-            if (ct) ct.addEventListener('change', async () => {
-                const ok = await impostaTilt(ct.checked);
-                if (!ok) ct.checked = false;
-                mostra(ct.checked);
+            if (ct) ct.addEventListener('change', async () => { if (!(await cambia(ct.checked))) ct.checked = tiltAttivo; });
+            if (bt) bt.addEventListener('click', async () => {
+                // Acceso ma il telefono non manda dati: probabilmente serve il permesso, che si chiede con un tocco
+                if (tiltAttivo && !riceviEventi) {
+                    if (!(await chiediPermesso())) mostraMessaggio('Il telefono non ha dato il permesso per i sensori.', 4000);
+                    return;
+                }
+                await cambia(!tiltAttivo);
             });
             const ci = $('chk-tilt-inv');
             if (ci) {
-                tiltInvertito = lsGet('molmentet_tilt_inv') === '1';
                 ci.checked = tiltInvertito;
-                ci.addEventListener('change', () => { tiltInvertito = ci.checked; lsSet('molmentet_tilt_inv', ci.checked ? '1' : '0'); neutro = null; });
+                ci.addEventListener('change', () => { tiltInvertito = ci.checked; lsSet('molmentet_tilt_inv', ci.checked ? '1' : '0'); ricentra(); });
             }
-            if (cal) cal.addEventListener('click', () => { neutro = null; mostraMessaggio('Sterzo ricalibrato.', 2000); });
-            window.addEventListener('orientationchange', () => { neutro = null; });
+            const centra = () => { ricentra(); mostraMessaggio('Ricentrato.', 1500); };
+            if (cal) cal.addEventListener('click', centra);
+            const jc = $('joy-centra');
+            if (jc) jc.addEventListener('click', centra);
+            window.addEventListener('orientationchange', ricentra);
+            document.addEventListener('visibilitychange', () => { if (document.hidden) ricentra(); });
+            // Android: l'inclinazione è accesa di base. Su iPhone si accende col pulsante (serve un tocco per il permesso).
+            const volere = lsGet('molmentet_tilt') !== '0';
+            if (volere && !IOS) impostaTilt(true, true);
         }
+
         const chip = $('anno-chip');
         if (chip) chip.addEventListener('click', () => {
-            const s = $('anni-sheet');
-            if (s && s.style.display !== 'none') chiudiSheet(); else apriSheet();
+            const sh = $('anni-sheet');
+            if (sh && sh.style.display !== 'none') chiudiSheet(); else apriSheet();
         });
         const chiudi = $('anni-chiudi');
         if (chiudi) chiudi.addEventListener('click', chiudiSheet);
@@ -715,6 +871,7 @@
         iniziaJoystick();
         iniziaPulsanti();
         iniziaTastiera();
+        iniziaMappa();
         iniziaImpostazioni();
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

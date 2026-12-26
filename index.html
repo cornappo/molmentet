@@ -103,10 +103,9 @@
                 <div class="foto-box" id="comandi-box">
                     <div class="foto-box-title">Comandi di guida</div>
                     <label class="chk"><input type="checkbox" id="chk-joy"> Joystick sullo schermo</label>
-                    <label class="chk" id="riga-tilt" style="display:none;"><input type="checkbox" id="chk-tilt"> Inclina il telefono per girare</label>
+                    <label class="chk" id="riga-tilt" style="display:none;"><input type="checkbox" id="chk-tilt"> Guida inclinando il telefono</label>
                     <label class="chk" id="riga-tilt-inv" style="display:none;"><input type="checkbox" id="chk-tilt-inv"> Sterzo al contrario</label>
-                    <button class="secondary-btn" id="btn-tilt-calibra" style="display:none;">Telefono dritto: ricalibra</button>
-                    <div class="foto-nota">Joystick: su avanti, giù indietro, ai lati gira. Tastiera: W A S D, Maiusc per correre, R mezzo giro. Il tasto 📅 sulla foto sceglie l'anno delle foto.</div>
+                    <button class="secondary-btn" id="btn-tilt-calibra" style="display:none;">Ricentra l'inclinazione</button>
                 </div>
 
                 <!-- Box Importazione GPX e My Maps -->
@@ -131,6 +130,9 @@
         <!-- Mappa e foto della strada -->
         <div id="split-container">
             <div id="map"></div>
+            <button type="button" id="mappa-tocco" class="mappa-tocco" aria-label="Ingrandisci la mappa"></button>
+            <button type="button" id="mappa-chiudi" class="mappa-chiudi" aria-label="Riduci la mappa"><span class="material-icons">close</span></button>
+            <div id="mappa-freccia" class="mappa-freccia" aria-hidden="true"></div>
             <div id="foto-area" class="mostra-google">
                 <div id="pano"></div>
                 <div id="mly"></div>
@@ -165,6 +167,7 @@
                         <div id="joy-stick" class="joy-stick"></div>
                     </div>
                 </div>
+                <button type="button" id="joy-centra" class="joy-centra" title="Ricentra: tieni il telefono come vuoi e tocca" aria-label="Ricentra l'inclinazione"><span class="material-icons">my_location</span></button>
                 <div id="azioni-gioco" class="azioni-gioco">
                     <button type="button" id="btn-corri" title="Tieni premuto per correre"><span class="material-icons">directions_run</span><small>Corri</small></button>
                     <button type="button" id="btn-dietro" title="Mezzo giro"><span class="material-icons">replay</span><small>Dietro</small></button>
@@ -172,29 +175,12 @@
             </div>
         </div>
 
-        <!-- Barra comandi (solo telefono) -->
+        <!-- Pulsanti tondi (solo telefono), sotto l'occhiello della mappa -->
         <nav id="mobile-bar" aria-label="Comandi">
-            <button class="mb-btn" id="mb-percorso" onclick="toggleSidebar()"><span class="material-icons">directions</span><small>Percorso</small></button>
-            <button class="mb-btn" onclick="stepRouteForward(-3)"><span class="material-icons">fast_rewind</span><small>Indietro</small></button>
-            <button class="mb-btn mb-play btn-play" onclick="togglePlayRoute()"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
-            <button class="mb-btn" onclick="stepRouteForward(3)"><span class="material-icons">fast_forward</span><small>Avanti</small></button>
-            <button class="mb-btn" id="mb-vista" onclick="cambiaVistaMobile()"><span class="material-icons">view_agenda</span><small>Mappa+foto</small></button>
+            <button class="mb-btn" id="mb-percorso" onclick="toggleSidebar()" title="Percorso e impostazioni" aria-label="Percorso e impostazioni"><span class="material-icons">directions</span><small>Percorso</small></button>
+            <button class="mb-btn mb-play btn-play" onclick="togglePlayRoute()" title="Riproduci" aria-label="Riproduci"><span class="material-icons">play_arrow</span><small>Riproduci</small></button>
+            <button class="mb-btn" id="mb-tilt" style="display:none;" title="Guida inclinando il telefono" aria-label="Guida inclinando il telefono"><span class="material-icons">screen_rotation</span><small>Volante</small></button>
         </nav>
-
-        <!-- Suggerimento per la prima volta (solo telefono) -->
-        <div id="hint-mobile" style="display:none;">
-            <b>Come si usa</b>
-            <ul>
-                <li><b>Joystick</b> sulla foto: su avanti, giù indietro, ai lati gira. <b>Corri</b> per andare più veloce.</li>
-                <li><b>Frecce sulla foto</b> (bivi): toccale per girare agli incroci. <b>📅</b> sceglie l'anno delle foto.</li>
-                <li><b>Riproduci</b>: va avanti da solo lungo la strada.</li>
-                <li><b>Tocca la mappa</b> per portare la foto in quel punto.</li>
-                <li><b>Tieni premuto</b> sulla mappa per un'anteprima.</li>
-                <li><b>Percorso</b> (facoltativo): scegli partenza e arrivo.</li>
-                <li><b>Vista</b> alterna mappa+foto, solo foto, solo mappa.</li>
-            </ul>
-            <button class="primary-btn" onclick="chiudiHint()">Ho capito</button>
-        </div>
 
     </div>
 

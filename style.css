@@ -175,22 +175,6 @@ html, body {
 }
 .map-tappa-btn.attivo { background: #1a73e8; color: #fff; }
 
-/* Suggerimento per la prima volta */
-#hint-mobile {
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 70px;
-    z-index: 25;
-    background: #fff;
-    border-radius: 12px;
-    padding: 14px 16px;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.35);
-    font-size: 14px;
-    color: #202124;
-}
-#hint-mobile ul { margin: 8px 0 12px; padding-left: 20px; line-height: 1.5; }
-
 /* Componenti form */
 .travel-modes-container {
     display: flex;
@@ -338,7 +322,7 @@ html, body {
 
 /* Barra comandi: nascosta sul computer */
 #mobile-bar { display: none; }
-#hint-mobile { display: none !important; }
+.mappa-tocco, .mappa-chiudi, .mappa-freccia { display: none; }
 
 /* ===== TELEFONO E SCHERMI STRETTI ===== */
 @media (max-width: 800px) {
@@ -368,42 +352,104 @@ html, body {
     .controls-content { padding: 16px; padding-bottom: 40px; }
     #sidebar-toggle { display: none !important; }
 
-    /* Mappa e foto una sopra l'altra */
-    #split-container { flex-direction: column; flex: 1 1 0; min-height: 0; }
-    #map, #foto-area { width: 100%; height: auto; flex: 1 1 0; min-height: 0; }
-    #foto-area { border-left: none; border-top: 2px solid #fff; }
-    .vista-foto #map { flex: 0 0 0; overflow: hidden; }
-    .vista-mappa #foto-area { flex: 0 0 0; overflow: hidden; border-top: none; }
-
-    /* Barra comandi sempre visibile in basso */
-    #mobile-bar {
-        display: flex;
-        flex: 0 0 auto;
-        height: 58px;
-        background: #fff;
-        border-top: 1px solid #dadce0;
-        padding-bottom: env(safe-area-inset-bottom, 0px);
-        z-index: 20;
+    /* La foto occupa tutto lo schermo; la mappa sta in un piccolo «occhiello» in alto a sinistra
+       e, toccandola, si ingrandisce a tutto schermo. */
+    #app-container { position: relative; }
+    #split-container { position: relative; flex-direction: column; flex: 1 1 0; min-height: 0; }
+    #foto-area { width: 100%; height: auto; flex: 1 1 0; min-height: 0; border-left: none; border-top: none; }
+    #map {
+        position: absolute;
+        left: 10px; top: 10px;
+        width: 112px; height: 112px;
+        flex: none;
+        min-height: 0;
+        z-index: 8;
+        border-radius: 24px;
+        overflow: hidden;
+        border: 3px solid #fff;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.55);
+        transition: width 0.25s ease, height 0.25s ease, border-radius 0.25s ease;
     }
-    .mb-btn {
-        flex: 1;
-        background: none;
+    .mappa-tocco {
+        display: block;
+        position: absolute;
+        left: 10px; top: 10px;
+        width: 112px; height: 112px;
+        z-index: 9;
         border: none;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 1px;
-        color: #3c4043;
-        min-height: 48px;
-        padding: 4px 2px;
+        border-radius: 24px;
+        background: transparent;
+        padding: 0;
         cursor: pointer;
     }
-    .mb-btn small { font-size: 11px; line-height: 1.1; }
-    .mb-btn .material-icons { font-size: 26px; }
+    .mappa-chiudi {
+        display: none;
+        position: absolute;
+        top: 12px; right: 12px;
+        z-index: 13;
+        width: 48px; height: 48px;
+        border: none;
+        border-radius: 50%;
+        background: #fff;
+        color: #202124;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.5);
+        align-items: center; justify-content: center;
+        padding: 0;
+        cursor: pointer;
+    }
+    /* Come il radar dei giochi: una freccia al centro indica dove stai guardando */
+    .mappa-freccia { display: block; position: absolute; left: 66px; top: 66px; width: 0; height: 0; z-index: 9; pointer-events: none; transform-origin: 0 0; }
+    .mappa-freccia::before {
+        content: '';
+        position: absolute;
+        left: -10px; top: -16px;
+        border-left: 10px solid transparent;
+        border-right: 10px solid transparent;
+        border-bottom: 26px solid #1a73e8;
+        filter: drop-shadow(0 0 2px #fff) drop-shadow(0 1px 2px rgba(0,0,0,0.6));
+    }
+    #app-container.mappa-grande .mappa-freccia { display: none; }
+    #app-container.mappa-grande #map { left: 0; top: 0; width: 100%; height: 100%; border: none; border-radius: 0; z-index: 12; }
+    #app-container.mappa-grande .mappa-tocco { display: none; }
+    #app-container.mappa-grande .mappa-chiudi { display: flex; }
+    .mappa-chiudi .material-icons { font-size: 26px; }
+    /* Nel piccolo occhiello non servono i pulsanti della mappa */
+    #app-container:not(.mappa-grande) .map-tappa-btn { display: none !important; }
+
+    /* Pochi pulsanti tondi sotto l'occhiello */
+    #mobile-bar {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        position: absolute;
+        left: 12px;
+        top: 134px;
+        height: auto;
+        background: none;
+        border: none;
+        padding: 0;
+        z-index: 8;
+    }
+    .mb-btn {
+        width: 48px; height: 48px;
+        min-height: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(255,255,255,0.94);
+        box-shadow: 0 1px 5px rgba(0,0,0,0.45);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #3c4043;
+        padding: 0;
+        cursor: pointer;
+    }
+    .mb-btn small { display: none; }
+    .mb-btn .material-icons { font-size: 26px; width: 26px; height: 26px; overflow: hidden; line-height: 1; }
     .mb-play { color: #1a73e8; }
     .mb-btn.attivo { color: #d93025; }
-    .mb-btn:active { background: #f1f3f4; }
+    .mb-btn.acceso { background: #1a73e8; color: #fff; }
+    .mb-btn:active { background: #e8f0fe; }
 
     /* Controlli play del pannello: sul telefono ci sono già nella barra */
     .play-desktop { display: none !important; }
@@ -417,18 +463,9 @@ html, body {
     .seg-btn { padding: 12px 8px; font-size: 15px; }
 
     .map-tappa-btn { display: block; }
-    #hint-mobile { display: block !important; }
-    #hint-mobile.nascosto { display: none !important; }
-    #foto-chip { padding: 9px 12px; }
+    #foto-chip { padding: 9px 12px; right: 10px; }
+    .anno-chip { right: 10px; }
 }
-
-/* Suggerimento discreto: il tasto «Percorso» pulsa piano finché non lo si usa */
-@keyframes suggerisci-pulsa {
-    0%, 100% { background: transparent; }
-    50% { background: rgba(26,115,232,0.16); }
-}
-.mb-btn.suggerisci { animation: suggerisci-pulsa 2.4s ease-in-out 3; border-radius: 10px; }
-@media (prefers-reduced-motion: reduce) { .mb-btn.suggerisci { animation: none; background: rgba(26,115,232,0.12); } }
 
 /* Frecce avanti / indietro sulla foto Mapillary (come i chevron di Street View) */
 .frecce-foto {
@@ -529,14 +566,37 @@ html, body {
 .azioni-gioco small { font-size: 10px; line-height: 1; margin-top: -1px; }
 .azioni-gioco button.premuto, .frecce-foto button.premuto { background: #1a73e8; color: #fff; }
 .azioni-gioco button.premuto .material-icons, .frecce-foto button.premuto .material-icons { color: #fff; }
-/* Con il joystick le due frecce singole non servono */
-#foto-area.con-joy .frecce-foto { display: none !important; }
+/* Con il joystick o l'inclinazione le due frecce singole non servono */
+#foto-area.con-joy .frecce-foto, #foto-area.con-tilt .frecce-foto { display: none !important; }
+
+/* Inclinando il telefono il joystick diventa solo un indicatore: la pallina segue l'inclinazione */
+#foto-area.con-tilt .joy { display: block; pointer-events: none; opacity: 0.6; transform: scale(0.6); transform-origin: left bottom; }
+#foto-area.con-tilt .azioni-gioco { display: none; }
+.joy-centra {
+    position: absolute;
+    right: 14px;
+    bottom: 40px;
+    z-index: 7;
+    display: none;
+    width: 44px; height: 44px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.9);
+    color: #1a73e8;
+    box-shadow: 0 1px 5px rgba(0,0,0,0.45);
+    align-items: center; justify-content: center;
+    padding: 0;
+    cursor: pointer;
+}
+.joy-centra .material-icons { font-size: 24px; width: 24px; height: 24px; overflow: hidden; line-height: 1; }
+#foto-area.con-tilt .joy-centra { display: flex; }
 
 /* Sensazione di movimento quando arriva la foto nuova */
 @keyframes avanti-zoom { from { transform: scale(0.965); } to { transform: scale(1); } }
 @keyframes indietro-zoom { from { transform: scale(1.04); } to { transform: scale(1); } }
 #foto-area.avanza #mly, #foto-area.avanza #pano { animation: avanti-zoom 0.45s ease-out; }
 #foto-area.indietreggia #mly, #foto-area.indietreggia #pano { animation: indietro-zoom 0.45s ease-out; }
+#foto-area.scivola #mly, #foto-area.scivola #pano { transform: scale(1.08); transition: transform 0.8s ease-in; }
 @media (prefers-reduced-motion: reduce) {
     #foto-area.avanza #mly, #foto-area.avanza #pano, #foto-area.indietreggia #mly, #foto-area.indietreggia #pano { animation: none; }
 }
@@ -551,43 +611,31 @@ html, body {
     overflow: hidden;
 }
 #foto-area.mostra-mly .bivi-foto { display: block; }
+/* Frecce appoggiate a terra, come in Street View: chevron bianchi che si toccano per andare lì */
 .bivio {
     position: absolute;
     transform: translate(-50%, -50%);
-    width: 58px; height: 58px;
+    width: 64px; height: 64px;
     border: none;
-    border-radius: 50%;
-    background: rgba(255,255,255,0.97);
-    color: #1a73e8;
+    background: none;
     padding: 0;
     cursor: pointer;
     pointer-events: auto;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.55), 0 0 0 3px rgba(26,115,232,0.6);
+    -webkit-tap-highlight-color: transparent;
 }
-.bivio:active { background: #e8f0fe; }
-.bivio .material-icons { font-size: 36px; width: 36px; height: 36px; overflow: hidden; line-height: 1; }
-.bivio small {
-    position: absolute;
-    top: 100%;
-    margin-top: 5px;
-    white-space: nowrap;
-    background: rgba(32,33,36,0.88);
-    color: #fff;
-    font-size: 12px;
-    line-height: 1;
-    padding: 4px 9px;
-    border-radius: 12px;
-    pointer-events: none;
+.bivio .sv {
+    display: block;
+    width: 100%; height: 100%;
+    transform: perspective(260px) rotateX(58deg) rotateZ(var(--rot, 0deg)) scale(var(--sc, 1));
+    opacity: 0.88;
+    filter: drop-shadow(0 2px 3px rgba(0,0,0,0.55));
+    transition: opacity 0.15s ease, filter 0.15s ease;
 }
-.bivio.dietro { width: 44px; height: 44px; opacity: 0.92; }
-.bivio.dietro .material-icons { font-size: 28px; width: 28px; height: 28px; }
-@keyframes bivio-pulsa {
-    0%, 100% { box-shadow: 0 2px 8px rgba(0,0,0,0.55), 0 0 0 3px rgba(26,115,232,0.6); }
-    50% { box-shadow: 0 2px 8px rgba(0,0,0,0.55), 0 0 0 11px rgba(26,115,232,0.18); }
+.bivio svg { display: block; width: 100%; height: 100%; }
+.bivio:hover .sv, .bivio:focus-visible .sv, .bivio:active .sv {
+    opacity: 1;
+    filter: drop-shadow(0 0 7px rgba(255,255,255,0.95)) drop-shadow(0 2px 3px rgba(0,0,0,0.55));
 }
-.bivio.lato { animation: bivio-pulsa 1.8s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .bivio.lato { animation: none; } }
 
 /* ===== Anno della foto («viaggio nel tempo») ===== */
 .anno-chip {
