@@ -84,7 +84,10 @@
         return Array.from(s).sort((x, y) => y - x);
     }
 
-    window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa };
+    // Dopo tanti passi fatti solo inclinando, senza mai toccare lo schermo, si va in pausa: compare «Continua»
+    // (si riparte con quel tasto o con un tocco qualsiasi sullo schermo)
+    const MAX_PASSI_TILT = { google: 15, mapillary: 80 };
+    window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa, maxPassiTilt: MAX_PASSI_TILT };
 
     /* ---------------- Ingressi ---------------- */
     const ingresso = {
@@ -133,6 +136,7 @@
         if (timer) return;
         if (isPlaying) fermaRiproduzione();
         timer = setInterval(tick, 60);
+        aggiornaInvito();
         tick();      // subito: anche un tocco veloce fa almeno un passo
     }
 
@@ -140,6 +144,7 @@
         if (timer) { clearInterval(timer); timer = null; }
         vel = 0;
         svoltaPronta = true;
+        aggiornaInvito();
     }
 
     function tick() {
@@ -239,7 +244,9 @@
     /* ---------------- Avanzare ---------------- */
     async function avanza(forte) {
         const ora = Date.now();
-        if (passoInCorso || ora - ultimoPassoT < intervalloPasso(vel)) return;
+        // Con Street View ogni foto costa: al massimo un passo ogni 1,5 secondi
+        const minimo = fotoVisibile === 'google' ? 1500 : 0;
+        if (passoInCorso || ora - ultimoPassoT < Math.max(intervalloPasso(vel), minimo)) return;
         ultimoPassoT = ora;
         const verso = vel > 0 ? 1 : -1;
         if (currentRoutePath.length > 0) {
@@ -250,6 +257,7 @@
                 vel *= 0.4;
             } else {
                 window.animaAvanzamento(verso);
+                contaPassoInclinando();
             }
             return;
         }
@@ -257,6 +265,8 @@
         if (r === false) {
             avviso(verso > 0 ? 'Davanti non ci sono altre foto: gira o torna indietro.' : 'Dietro non ci sono altre foto.');
             vel *= 0.4;
+        } else if (r === true) {
+            contaPassoInclinando();
         }
     }
 
@@ -644,6 +654,37 @@
     let neutro = null;           // {r, p}: sterzo e avanti/indietro a telefono fermo
     let campioni = [];
     let filtro = null;
+    let finestra = [];           // ultimi 2 secondi di valori grezzi del sensore
+    let appoggiato = false;      // telefono piatto o del tutto immobile (sul tavolo, in tasca): non si guida
+    let pausaTilt = false;       // troppi passi senza toccare lo schermo
+    let passiSenzaTocco = 0;
+
+    // La freccetta blu (come quella di Google Maps) invita a piegare in avanti il telefono:
+    // si vede solo quando si guida inclinando ed è tutto fermo
+    function aggiornaInvito() {
+        const area = $('foto-area');
+        if (area) {
+            area.classList.toggle('invito', !!(tiltAttivo && !timer && !pausaTilt && !appoggiato));
+            area.classList.toggle('in-pausa', !!(tiltAttivo && pausaTilt));
+        }
+    }
+
+    function soloInclinazione() {
+        return !(ingresso.su || ingresso.giu || ingresso.sx || ingresso.dx || ingresso.btnAvanti || ingresso.btnIndietro || ingresso.corri || ingresso.shift)
+            && !ingresso.joyX && !ingresso.joyY && ingresso.tiltF !== 0;
+    }
+
+    function contaPassoInclinando() {
+        if (!tiltAttivo || !soloInclinazione()) return;
+        passiSenzaTocco++;
+        const max = MAX_PASSI_TILT[fotoVisibile === 'google' ? 'google' : 'mapillary'];
+        if (passiSenzaTocco >= max) {
+            pausaTilt = true;
+            aggiornaInvito();
+            ingresso.tilt = 0; ingresso.tiltF = 0; vel = 0;
+            aggiornaIndicatore(0, 0);
+        }
+    }
 
     function ricentra() {
         neutro = null; campioni = []; filtro = null;
@@ -661,6 +702,27 @@
         const a = e.accelerationIncludingGravity;
         if (!a || a.x == null || a.y == null || a.z == null) return;
         riceviEventi = true;
+        const ora = performance.now();
+        finestra.push({ t: ora, x: a.x, y: a.y, z: a.z });
+        while (finestra.length && ora - finestra[0].t > 2000) finestra.shift();
+        // Telefono appoggiato: del tutto immobile da quasi 2 secondi (una mano trema sempre un poco).
+        // Se è così non si guida, per non consumare foto.
+        let fermo = false;
+        if (ora - finestra[0].t > 1800) {
+            let r = 0;
+            for (const k of ['x', 'y', 'z']) {
+                let mn = Infinity, mx = -Infinity;
+                for (const f of finestra) { if (f[k] < mn) mn = f[k]; if (f[k] > mx) mx = f[k]; }
+                r = Math.max(r, mx - mn);
+            }
+            fermo = r < 0.05;
+        }
+        if (fermo) {
+            if (!appoggiato) { appoggiato = true; ricentra(); aggiornaInvito(); }
+            return;
+        }
+        if (appoggiato) { appoggiato = false; aggiornaInvito(); }
+        if (pausaTilt) { ingresso.tilt = 0; ingresso.tiltF = 0; return; }
         const k = IOS ? -1 : 1;                       // su iOS i segni sono opposti
         const gx = k * a.x, gy = k * a.y, gz = k * a.z;
         const ang = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
@@ -676,8 +738,10 @@
         if (!filtro) filtro = { r: roll, p: pitch };
         else { filtro.r += (roll - filtro.r) * 0.3; filtro.p += (pitch - filtro.p) * 0.3; }
         if (neutro === null) {
+            // La posizione di riposo si prende solo con il telefono in mano e fermo (non mentre lo si prende o lo si muove)
+            if (campioni.length && (Math.abs(filtro.r - campioni[0].r) > 4 || Math.abs(filtro.p - campioni[0].p) > 4)) campioni = [];
             campioni.push({ r: filtro.r, p: filtro.p });
-            if (campioni.length >= 10) {
+            if (campioni.length >= 15) {
                 neutro = { r: campioni.reduce((x, c) => x + c.r, 0) / campioni.length, p: campioni.reduce((x, c) => x + c.p, 0) / campioni.length };
             }
             return;
@@ -700,6 +764,7 @@
         if (ct) ct.checked = tiltAttivo;
         const m = $('joy-stick');
         if (m) m.style.transform = '';
+        aggiornaInvito();
         richiediPosiziona();
     }
 
@@ -851,6 +916,13 @@
             if (cal) cal.addEventListener('click', centra);
             const jc = $('joy-centra');
             if (jc) jc.addEventListener('click', centra);
+            // Un tocco sullo schermo = ci sono io: si azzera il conteggio e si riparte dalla pausa
+            const continua = $('btn-continua');
+            if (continua) continua.addEventListener('click', () => { passiSenzaTocco = 0; pausaTilt = false; aggiornaInvito(); });
+            document.addEventListener('pointerdown', () => {
+                passiSenzaTocco = 0;
+                if (pausaTilt) { pausaTilt = false; passiSenzaTocco = 0; aggiornaInvito(); }
+            }, true);
             window.addEventListener('orientationchange', ricentra);
             document.addEventListener('visibilitychange', () => { if (document.hidden) ricentra(); });
             // Android: l'inclinazione è accesa di base. Su iPhone si accende col pulsante (serve un tocco per il permesso).

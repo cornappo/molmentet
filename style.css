@@ -588,6 +588,44 @@ html, body {
     padding: 0;
     cursor: pointer;
 }
+/* Pausa dopo tanti passi inclinando: tasto grande «Continua» */
+.btn-continua {
+    position: absolute;
+    left: 50%; bottom: 110px;
+    transform: translateX(-50%);
+    z-index: 8;
+    display: none;
+    align-items: center; gap: 6px;
+    padding: 12px 22px;
+    border: none;
+    border-radius: 28px;
+    background: #1a73e8;
+    color: #fff;
+    font-size: 17px; font-weight: 600;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+    cursor: pointer;
+}
+.btn-continua .material-icons { font-size: 24px; width: 24px; height: 24px; overflow: hidden; line-height: 1; }
+#foto-area.in-pausa .btn-continua { display: flex; }
+
+/* Freccetta che invita a piegare in avanti il telefono (solo con l'inclinazione, a tutto fermo) */
+.invito-tilt {
+    position: absolute;
+    left: 50%; bottom: 96px;
+    width: 46px; height: 46px;
+    margin-left: -23px;
+    z-index: 6;
+    display: none;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));
+    animation: invito-su 1.6s ease-in-out infinite;
+}
+#foto-area.con-tilt.invito .invito-tilt { display: block; }
+@keyframes invito-su {
+    0%, 100% { transform: translateY(6px); opacity: 0.55; }
+    50% { transform: translateY(-8px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .invito-tilt { animation: none; } }
 .joy-centra .material-icons { font-size: 24px; width: 24px; height: 24px; overflow: hidden; line-height: 1; }
 #foto-area.con-tilt .joy-centra { display: flex; }
 
