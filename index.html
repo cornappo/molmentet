@@ -4,6 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Mappa e Street View - Accesso Riservato</title>
+    <!-- Aggiunta alla schermata Home: si apre a schermo intero, senza la barra degli indirizzi -->
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#1a73e8">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="apple-mobile-web-app-title" content="Molmentet">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
     <link rel="stylesheet" href="style.css">
     <!-- Google Material Icons -->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
@@ -83,6 +91,7 @@
                     <div class="seg">
                         <button id="seg-google" class="seg-btn attivo" onclick="impostaFonteFoto('google')">Google</button>
                         <button id="seg-mly" class="seg-btn" onclick="impostaFonteFoto('mapillary')">Mapillary</button>
+                        <button id="seg-3d" class="seg-btn" onclick="impostaFonteFoto('3d')" title="Vista ricostruita: terreno ed edifici in 3D, anche dove non ci sono foto">3D</button>
                     </div>
                     <label class="chk"><input type="checkbox" id="chk-fallback" checked onchange="impostaFallback(this.checked)"> Se Mapillary non ha foto, usa Google</label>
                     <div id="mly-token-box" style="display:none;">
@@ -136,6 +145,7 @@
             <div id="foto-area" class="mostra-google">
                 <div id="pano"></div>
                 <div id="mly"></div>
+                <div id="vista3d" aria-label="Vista 3D ricostruita"></div>
                 <button id="foto-chip" onclick="cambiaFonteFoto()" title="Cambia la fonte delle foto">📷 <span id="foto-chip-txt">Google Street View</span> ⇄</button>
                 <div id="foto-msg"></div>
                 <!-- Frecce come in Street View: si vedono sulla foto Mapillary -->
@@ -206,6 +216,7 @@
     <div id="toast" role="status" aria-live="polite"></div>
 
     <script src="script.js" defer></script>
+    <script src="vista3d.js" defer></script>
     <script src="comandi.js" defer></script>
 </body>
 </html>

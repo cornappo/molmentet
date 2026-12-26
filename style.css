@@ -103,13 +103,19 @@ html, body {
     overflow: hidden;
 }
 
-#pano, #mly {
+#pano, #mly, #vista3d {
     position: absolute;
     top: 0; left: 0; right: 0; bottom: 0;
 }
 
 #foto-area.mostra-google #mly { visibility: hidden; }
 #foto-area.mostra-mly #pano { visibility: hidden; }
+/* Vista 3D ricostruita: nascosta finché non si sceglie «3D» */
+#vista3d { visibility: hidden; background: #cfe3f3; }
+#foto-area.mostra-3d #vista3d { visibility: visible; }
+#foto-area.mostra-3d #pano, #foto-area.mostra-3d #mly { visibility: hidden; }
+#foto-area.mostra-google #vista3d, #foto-area.mostra-mly #vista3d { visibility: hidden; }
+#vista3d, #vista3d .maplibregl-canvas { outline: none; touch-action: none; }
 
 #foto-chip {
     position: absolute;
@@ -284,7 +290,9 @@ html, body {
     background: #fff; color: #5f6368; border: 1px solid #dadce0;
 }
 .seg-btn:first-child { border-radius: 6px 0 0 6px; }
-.seg-btn:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.seg-btn:last-child { border-radius: 0 6px 6px 0; }
+.seg-btn:not(:first-child) { border-left: none; }
+.seg-btn:not(:first-child):not(:last-child) { border-radius: 0; }
 .seg-btn.attivo { background: #e8f0fe; color: #1a73e8; border-color: #1a73e8; font-weight: 600; }
 .chk { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #3c4043; }
 #mly-token-box { display: flex; gap: 6px; margin-top: 8px; }
@@ -477,7 +485,7 @@ html, body {
     flex-direction: column;
     gap: 8px;
 }
-#foto-area.mostra-mly .frecce-foto { display: flex; }
+#foto-area.mostra-mly .frecce-foto, #foto-area.mostra-3d .frecce-foto { display: flex; }
 .frecce-foto button {
     width: 58px;
     height: 58px;
