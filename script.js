@@ -18,8 +18,9 @@ let mlyToken = null;
 let mlyTokenDalServer = false;
 
 // Fonte delle foto: 'google' oppure 'mapillary' (scelta salvata su questo dispositivo)
-let fonteFoto = 'google';
+let fonteFoto = 'google';        // 'google' | 'mapillary' | '3d' (la vista 3D non si salva: all'avvio si parte sempre dalle foto)
 let fotoVisibile = 'google';     // cosa si vede in questo momento
+let fontePrima3D = 'google';     // la fonte di foto da cui si è passati al 3D (ci si torna toccando il bollino)
 let fallbackGoogle = true;       // se Mapillary non ha foto, usa Google
 let tokenBoxAperto = false;
 let vorreiMapillary = false;     // scelto all'inizio ma il token non c'era ancora
@@ -574,6 +575,7 @@ function gestisciPosizione(posIn, sorgente) {
 // Unico punto da cui l'app porta la foto in una posizione.
 function setFotoPos(latLng, opz) {
     opz = opz || {};
+    if (fonteFoto === '3d') { vaiA3D(latLng, opz); return; }
     if (fonteFoto === 'google') {
         const r = consumaUso('panorami', { attesaMs: opz.forza ? 0 : undefined });
         if (r === 'attesa') return;
@@ -597,7 +599,7 @@ function gestisciLimitePanorami(latLng) {
 function mostraFotoGoogle() {
     fotoVisibile = 'google';
     const area = document.getElementById('foto-area');
-    area.classList.remove('mostra-mly');
+    area.classList.remove('mostra-mly', 'mostra-3d');
     area.classList.add('mostra-google');
     aggiornaChip();
     if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
@@ -606,15 +608,25 @@ function mostraFotoGoogle() {
 function mostraFotoMapillary() {
     fotoVisibile = 'mapillary';
     const area = document.getElementById('foto-area');
-    area.classList.remove('mostra-google');
+    area.classList.remove('mostra-google', 'mostra-3d');
     area.classList.add('mostra-mly');
     aggiornaChip();
+}
+
+function mostraFoto3D() {
+    fotoVisibile = '3d';
+    const area = document.getElementById('foto-area');
+    area.classList.remove('mostra-google', 'mostra-mly');
+    area.classList.add('mostra-3d');
+    aggiornaChip();
+    if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
 }
 
 function aggiornaChip() {
     const t = document.getElementById('foto-chip-txt');
     if (!t) return;
-    if (fonteFoto === 'google') t.textContent = 'Google Street View';
+    if (fonteFoto === '3d') t.textContent = '3D ricostruito';
+    else if (fonteFoto === 'google') t.textContent = 'Google Street View';
     else if (fotoVisibile === 'mapillary') t.textContent = 'Mapillary';
     else t.textContent = 'Google (qui Mapillary non ha foto)';
 }
@@ -622,13 +634,16 @@ function aggiornaChip() {
 function aggiornaUIFoto() {
     const sg = document.getElementById('seg-google');
     const sm = document.getElementById('seg-mly');
+    const s3 = document.getElementById('seg-3d');
     if (sg) sg.classList.toggle('attivo', fonteFoto === 'google');
     if (sm) sm.classList.toggle('attivo', fonteFoto === 'mapillary');
+    if (s3) s3.classList.toggle('attivo', fonteFoto === '3d');
     const box = document.getElementById('mly-token-box');
     if (box) box.style.display = (!mlyTokenDalServer && (tokenBoxAperto || (fonteFoto === 'mapillary' && !mlyToken))) ? 'flex' : 'none';
     const nota = document.getElementById('foto-nota');
     if (nota) {
-        if (fonteFoto === 'mapillary') nota.textContent = 'Foto © Mapillary, licenza CC BY-SA. Gratis, nessun costo Google.';
+        if (fonteFoto === '3d') nota.textContent = '3D ricostruito, non sono foto: terreno © Mapterhorn (Copernicus 30 m, in Italia INGV 10 m), edifici © collaboratori OpenStreetMap. Gratis, nessun costo Google.';
+        else if (fonteFoto === 'mapillary') nota.textContent = 'Foto © Mapillary, licenza CC BY-SA. Gratis, nessun costo Google.';
         else if (mlyToken) nota.textContent = 'Le foto Google contano nel limite giornaliero. Mapillary è gratis.';
         else nota.textContent = 'Per usare Mapillary serve il token gratuito (vedi sotto dopo aver toccato «Mapillary»).';
     }
@@ -698,31 +713,154 @@ function impostaFonteFoto(f, opz) {
         return;
     }
     if (f === fonteFoto && !opz.forza) return;
+    const era3D = fonteFoto === '3d';
+    if (f === '3d' && !era3D) fontePrima3D = fonteFoto;
     fonteFoto = f;
-    lsSet('molmentet_fonte', f);
+    // La vista 3D non si ricorda per la prossima volta: all'avvio si riparte dalle foto
+    if (f !== '3d') lsSet('molmentet_fonte', f);
     fermaRiproduzione();
+    if (era3D && window.vista3d) window.vista3d.attiva(false);
     aggiornaUIFoto();
-    if (!opz.silenzioso) {
+    if (f === '3d') {
+        mostraMessaggio('Vista 3D ricostruita (non sono foto)', 3000);
+    } else if (!opz.silenzioso) {
         mostraMessaggio(f === 'mapillary' ? 'Foto: Mapillary' : 'Foto: Google Street View', 2500);
     } else {
         mostraMessaggio('Foto Google finite: passo a Mapillary (gratis).', 6000);
     }
     const p = posizioneCorrente();
     if (!map || !p) return;
-    if (f === 'google') {
+    if (f === '3d') {
+        entra3D(p);
+    } else if (f === 'google') {
         const r = consumaUso('panorami', { attesaMs: 0 });
         if (r === 'ok') {
             mostraFotoGoogle();
             nascondiMessaggioFoto();
             panorama.setPosition(p);
+        } else if (era3D) {
+            // Foto Google finite per oggi: si resta nel 3D
+            fonteFoto = '3d';
+            if (window.vista3d) window.vista3d.attiva(true);
+            aggiornaUIFoto();
+            mostraMessaggio('Le foto Google di oggi sono finite: resto nel 3D.', 5000);
         }
     } else if (!opz.silenzioso) {
         eseguiMapillaryVaA(p);
     }
 }
 
+// Il bollino sulla foto cambia fonte: dal 3D si torna alle foto di prima
 function cambiaFonteFoto() {
-    impostaFonteFoto(fonteFoto === 'google' ? 'mapillary' : 'google');
+    if (fonteFoto === '3d') impostaFonteFoto(fontePrima3D === 'mapillary' ? 'mapillary' : 'google');
+    else impostaFonteFoto(fonteFoto === 'google' ? 'mapillary' : 'google');
+}
+
+/* ===== Vista 3D ricostruita (vista3d.js): terreno ed edifici, non foto ===== */
+// La navigazione segue la mappa: con un percorso si va lungo il percorso, senza si va dritti dove si guarda.
+const METRI_PER_PASSO_3D = 10;     // la pausa conta un «passo» ogni 10 metri
+let ultimoCentro3D = 0;
+
+async function entra3D(p) {
+    if (!window.vista3d) { mostraMessaggio('La vista 3D non si è caricata: ricarica la pagina.', 6000); return; }
+    const dir = await direzioneSguardo();
+    if (fonteFoto !== '3d') return;            // nel frattempo si è cambiato idea
+    mostraFoto3D();
+    window.vista3d.attiva(true);
+    vaiA3D(p, { forza: true, subito: true, dir: dir == null ? undefined : dir });
+}
+
+function inModoPercorso3D() {
+    return currentRoutePath.length > 1 && !allowFreeMovement;
+}
+
+// Porta la vista 3D in un punto (scelto sulla mappa, pallino trascinato, cambio di fonte...)
+function vaiA3D(latLng, opz) {
+    opz = opz || {};
+    if (!window.vista3d || !latLng) return;
+    let pos = latLng;
+    let dir = opz.dir;
+    if (inModoPercorso3D()) {
+        const vicino = trovaPuntoPiuVicinoSulPercorso(latLng);
+        if (vicino) pos = vicino;
+        const d = direzioneRottaIn(pos);
+        if (typeof d === 'number') dir = d;
+    }
+    if (fotoVisibile !== '3d') mostraFoto3D();
+    window.vista3d.attiva(true);
+    const lat = typeof pos.lat === 'function' ? pos.lat() : pos.lat;
+    const lng = typeof pos.lng === 'function' ? pos.lng() : pos.lng;
+    window.vista3d.vaiA(lat, lng, dir, { subito: !!opz.subito });
+    sincronizza3D({ lat: lat, lng: lng }, { centra: !isUpdatingFromMap });
+}
+
+// Velocità di base (metri al secondo) con il joystick a fondo scala normale: dipende dal mezzo del percorso
+function velocitaBase3D() {
+    if (!inModoPercorso3D()) return 3;       // senza percorso si cammina svelti
+    const el = document.getElementById('travel-mode');
+    const m = el ? el.value : 'DRIVING';
+    return m === 'BICYCLING' ? 7 : (m === 'WALKING' ? 3 : 14);
+}
+
+// Cammina di 'metri' (+ avanti, - indietro). Ritorna { lat, lng, fine, estremo } oppure null.
+function muovi3D(metri) {
+    if (!window.vista3d || !isFinite(metri)) return null;
+    let r;
+    if (inModoPercorso3D()) {
+        r = window.vista3d.muoviSuPercorso(currentRoutePath, metri);
+        if (r) r.estremo = (r.i === 0 && r.f === 0) ? 'inizio' : 'fondo';
+    } else {
+        r = window.vista3d.muoviLibero(metri);
+    }
+    if (r) sincronizza3D(r);
+    return r;
+}
+
+// Pallino giallo e mappa seguono la vista 3D; la mappa si ricentra al più ogni quarto di secondo
+function sincronizza3D(r, opz) {
+    opz = opz || {};
+    if (!map || !r) return;
+    const pos = new google.maps.LatLng(r.lat, r.lng);
+    if (typeof r.i === 'number' && inModoPercorso3D()) {
+        currentPathIndex = Math.max(0, Math.min(currentRoutePath.length - 1, r.i + (r.f >= 0.5 ? 1 : 0)));
+    }
+    if (!markerGiallo) {
+        gestisciPosizione(pos, '3d');
+    } else if (!isDraggingYellowMarker) {
+        markerGiallo.setPosition(pos);
+        markerGiallo.setMap(map);
+    }
+    const ora = Date.now();
+    const centra = opz.centra !== undefined ? opz.centra : (ora - ultimoCentro3D > 250);
+    if (centra && !isDraggingYellowMarker && map.setCenter) {
+        ultimoCentro3D = ora;
+        map.setCenter(pos);
+    }
+}
+
+// Riproduzione automatica nel 3D: si va da soli a velocità di base, con la stessa pausa a distanza
+function avviaPlay3D() {
+    isPlaying = true;
+    aggiornaBottoniPlay();
+    let ultimo = performance.now();
+    playInterval = setInterval(() => {
+        const ora = performance.now();
+        const dt = Math.min(0.25, (ora - ultimo) / 1000);
+        ultimo = ora;
+        const metri = velocitaBase3D() * dt;
+        if (passiAuto + metri / METRI_PER_PASSO_3D > MAX_PASSI_AUTO['3d']) {
+            fermaRiproduzione();
+            mostraMessaggio('Pausa: tocca Play per continuare.', 5000);
+            return;
+        }
+        passiAuto += metri / METRI_PER_PASSO_3D;
+        const r = muovi3D(metri);
+        if (!r) { fermaRiproduzione(); return; }
+        if (r.fine) {
+            fermaRiproduzione();
+            mostraMessaggio(r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.', 4000);
+        }
+    }, 100);
 }
 
 function impostaFallback(valore) {
@@ -1443,6 +1581,7 @@ function chiudiAnteprima() {
 }
 
 async function mostraAnteprimaStreetView(targetPos) {
+    if (fonteFoto === '3d') return;      // nel 3D non ci sono foto da mostrare in anteprima (e non si consuma Google)
     const mio = ++anteprimaSeq;
     markerHover.setPosition(targetPos);
     if (!markerHover.getMap()) markerHover.setMap(map);
@@ -1515,11 +1654,11 @@ function aggiornaIndicePercorsoPiuVicino(targetPos) {
 
 // La riproduzione automatica si ferma da sola dopo un certo numero di passi: con Google ogni foto
 // conta nel limite giornaliero, e così non si consuma niente se ci si dimentica di fermarla.
-const MAX_PASSI_AUTO = { google: 15, mapillary: 40 };
+const MAX_PASSI_AUTO = { google: 15, mapillary: 40, '3d': 40 };
 let passiAuto = 0;
 function passoAutoFinito() {
     passiAuto++;
-    const max = MAX_PASSI_AUTO[fotoVisibile === 'google' ? 'google' : 'mapillary'];
+    const max = MAX_PASSI_AUTO[fotoVisibile === 'google' ? 'google' : (fotoVisibile === '3d' ? '3d' : 'mapillary')];
     if (passiAuto <= max) return false;
     fermaRiproduzione();
     mostraMessaggio('Pausa: tocca Play per continuare.', 5000);
@@ -1533,6 +1672,7 @@ function togglePlayRoute() {
         fermaRiproduzione();
     } else {
         passiAuto = 0;
+        if (fonteFoto === '3d') { avviaPlay3D(); return; }
         if (currentRoutePath.length === 0) {
             avviaCamminata();
             return;
@@ -1564,6 +1704,8 @@ function fermaRiproduzione() {
 
 function stepRouteForward(steps) {
     fermaRiproduzione();
+
+    if (fonteFoto === '3d') { muovi3D(steps * METRI_PER_PASSO_3D); return; }
 
     if (currentRoutePath.length === 0) {
         passoLibero(steps > 0 ? 1 : -1);
@@ -1804,7 +1946,7 @@ function mostraPercorso(path, distanzaTotale, chiudiSidebar) {
     // Con Mapillary la foto va all'inizio del percorso; se si è solo cambiato sistema, resta dov'era
     const memo = posDopoRicalcolo;
     posDopoRicalcolo = null;
-    if (fonteFoto === 'mapillary' && currentRoutePath.length > 0) {
+    if ((fonteFoto === 'mapillary' || fonteFoto === '3d') && currentRoutePath.length > 0) {
         let dove = currentRoutePath[0];
         if (memo && memo.p && Date.now() - memo.t < 30000) {
             dove = trovaPuntoPiuVicinoSulPercorso(memo.p) || dove;

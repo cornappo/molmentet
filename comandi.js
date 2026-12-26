@@ -87,7 +87,7 @@
     // Dopo pochi passi di fila, con qualsiasi comando (inclinando, joystick, tasti), si va in pausa e compare
     // «Continua»: si riparte con quel tasto o ripremendo (nuovo tocco, nuovo tasto). Chi vuole andare avanti
     // senza pause, in futuro, sarà un'opzione a pagamento.
-    const MAX_PASSI = { google: 15, mapillary: 40 };
+    const MAX_PASSI = { google: 15, mapillary: 40, '3d': 40 };   // nel 3D un «passo» sono 10 metri
     window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa, maxPassi: MAX_PASSI };
 
     /* ---------------- Ingressi ---------------- */
@@ -104,6 +104,8 @@
     let giroInCorso = false;
     let svoltaPronta = true;
     let ultimoAvvisoT = 0;
+    let ultimoT3D = 0;           // vista 3D: istante dell'ultimo movimento
+    let resto3D = 0;             // vista 3D: metri fatti dall'ultimo «passo» contato per la pausa
 
     function pronto() {
         return typeof map !== 'undefined' && !!map && typeof google !== 'undefined' && !!google.maps;
@@ -144,6 +146,7 @@
     function ferma() {
         if (timer) { clearInterval(timer); timer = null; }
         vel = 0;
+        ultimoT3D = 0;
         svoltaPronta = true;
         aggiornaInvito();
     }
@@ -169,6 +172,10 @@
         const ora = performance.now();
         const dt = ultimoGiroT ? Math.min(0.15, (ora - ultimoGiroT) / 1000) : 0.06;
         ultimoGiroT = ora;
+        if (fotoVisibile === '3d' && window.vista3d) {
+            window.vista3d.ruota(t * 95 * dt, inModoPercorso3D() ? currentRoutePath : null);
+            return;
+        }
         if (fotoVisibile === 'google' && panorama && panorama.getPov) {
             const pov = panorama.getPov();
             panorama.setPov({ heading: (pov.heading + t * 95 * dt + 360) % 360, pitch: pov.pitch });
@@ -204,6 +211,10 @@
     async function mezzoGiro() {
         if (!pronto()) return;
         if (isPlaying) fermaRiproduzione();
+        if (fotoVisibile === '3d' && window.vista3d) {
+            window.vista3d.mezzoGiro(inModoPercorso3D() ? currentRoutePath : null);
+            return;
+        }
         if (fotoVisibile === 'google' && panorama && panorama.getPov) {
             const pov = panorama.getPov();
             panorama.setPov({ heading: (pov.heading + 180) % 360, pitch: pov.pitch });
@@ -244,7 +255,28 @@
     }
 
     /* ---------------- Avanzare ---------------- */
+    // Vista 3D: si cammina in continuo (non a passi) lungo il percorso, o dritti se non c'è. La velocità dipende
+    // dal mezzo scelto per il percorso e dalla spinta; ogni 10 metri conta come un passo per la pausa.
+    function avanza3D() {
+        const ora = performance.now();
+        const dt = ultimoT3D ? Math.min(0.25, (ora - ultimoT3D) / 1000) : 0.06;
+        ultimoT3D = ora;
+        const metri = vel * velocitaBase3D() * dt;
+        const r = muovi3D(metri);
+        if (!r) return;
+        if (r.fine) {
+            avviso(r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.');
+            vel *= 0.4;
+        }
+        resto3D += Math.abs(metri);
+        while (resto3D >= METRI_PER_PASSO_3D) {
+            resto3D -= METRI_PER_PASSO_3D;
+            contaPasso();
+        }
+    }
+
     async function avanza(forte) {
+        if (fotoVisibile === '3d' && window.vista3d) { avanza3D(); return; }
         const ora = Date.now();
         // Con Street View ogni foto costa: al massimo un passo ogni 1,5 secondi
         const minimo = fotoVisibile === 'google' ? 1500 : 0;
@@ -428,6 +460,11 @@
         const f = $('mappa-freccia');
         if (f && typeof gradi === 'number') f.style.transform = 'rotate(' + gradi.toFixed(1) + 'deg)';
     }
+
+    // La vista 3D dice dove guarda: la freccia al centro della mappa si gira di conseguenza
+    document.addEventListener('vista3d-direzione', (e) => {
+        if (fotoVisibile === '3d') aggiornaFreccia(e.detail);
+    });
 
     window.comandiViewerPronto = function (v) {
         v.on('bearing', (e) => {
@@ -673,7 +710,7 @@
 
     function contaPasso() {
         passiSenzaTocco++;
-        const max = MAX_PASSI[fotoVisibile === 'google' ? 'google' : 'mapillary'];
+        const max = MAX_PASSI[fotoVisibile === 'google' ? 'google' : (fotoVisibile === '3d' ? '3d' : 'mapillary')];
         if (passiSenzaTocco >= max) {
             inPausa = true;
             ingresso.tilt = 0; ingresso.tiltF = 0; vel = 0;
