@@ -1444,7 +1444,7 @@ function aggiornaIndicePercorsoPiuVicino(targetPos) {
 
 // La riproduzione automatica si ferma da sola dopo un certo numero di passi: con Google ogni foto
 // conta nel limite giornaliero, e così non si consuma niente se ci si dimentica di fermarla.
-const MAX_PASSI_AUTO = { google: 40, mapillary: 400 };
+const MAX_PASSI_AUTO = { google: 20, mapillary: 400 };
 let passiAuto = 0;
 function passoAutoFinito() {
     passiAuto++;
