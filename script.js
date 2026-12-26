@@ -215,7 +215,7 @@ function applicaVista() {
 function chiudiHint() {
     const h = document.getElementById('hint-mobile');
     if (h) h.classList.add('nascosto');
-    lsSet('molmentet_hint_v1', '1');
+    lsSet('molmentet_hint_v2', '1');
 }
 
 function impostaModoTappa(attivo) {
@@ -283,7 +283,7 @@ function handleCredentialResponse(response) {
         // Su telefono si parte con la mappa a vista (il pannello si apre con «Percorso»)
         if (isMobile()) {
             impostaSidebar(false);
-            if (!lsGet('molmentet_hint_v1')) {
+            if (!lsGet('molmentet_hint_v2')) {
                 const h = document.getElementById('hint-mobile');
                 if (h) h.classList.remove('nascosto');
             } else {
@@ -615,6 +615,7 @@ function mostraFotoGoogle() {
     area.classList.remove('mostra-mly');
     area.classList.add('mostra-google');
     aggiornaChip();
+    if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
 }
 
 function mostraFotoMapillary() {
@@ -770,6 +771,40 @@ let mlyImgCorr = null;            // la foto Mapillary in vista (id, posizione, 
 let ultimaMarcia = null;          // ultima direzione di marcia, in gradi
 let passoInCorso = false;         // un passo alla volta
 const mlyCache = new Map();
+const mlyStorico = [];            // ultime foto viste: serve a non rimbalzare avanti e indietro tra due foto
+
+// «Viaggio nel tempo»: se si fissa un anno, tra più foto dello stesso posto si preferisce quell'anno.
+// Altrimenti, a parità di condizioni, vince la più recente.
+let annoPreferito = null;
+(function () {
+    const a = parseInt(lsGet('molmentet_anno'), 10);
+    if (a > 2000 && a < 2100) annoPreferito = a;
+})();
+
+function annoDi(v) {
+    if (v == null) return null;
+    const t = typeof v === 'number' ? v : (/^\d+$/.test(String(v)) ? Number(v) : Date.parse(v));
+    if (!t || isNaN(t)) return null;
+    return new Date(t).getUTCFullYear();
+}
+
+function penalitaData(f) {
+    const a = annoDi(f && (f.captured_at != null ? f.captured_at : f.data));
+    if (a == null) return 0;
+    if (annoPreferito != null) return Math.min(40, Math.abs(a - annoPreferito) * 12);
+    return Math.max(0, new Date().getUTCFullYear() - a) * 0.8;
+}
+
+function ricordaFoto(id) {
+    if (!id || mlyStorico[mlyStorico.length - 1] === id) return;
+    mlyStorico.push(id);
+    if (mlyStorico.length > 10) mlyStorico.shift();
+}
+
+function fotoDaElenco(f, flat, flng, dist) {
+    return { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null,
+        sequenza: f.sequence || null, distanza: dist, data: f.captured_at != null ? f.captured_at : null };
+}
 
 function distanzaM(lat1, lng1, lat2, lng2) {
     const R = 6371000;
@@ -853,9 +888,10 @@ function sceltaMigliore(lista, lat, lng, heading, maxDist) {
             p += diffAngolo(f.compass_angle, heading) / 180 * 25;
         }
         if (mlySequenza && f.sequence && f.sequence !== mlySequenza) p += 20;
+        p += penalitaData(f);
         if (p < punteggio) {
             punteggio = p;
-            migliore = { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null, sequenza: f.sequence || null, distanza: dist };
+            migliore = fotoDaElenco(f, flat, flng, dist);
         }
     }
     return migliore;
@@ -942,7 +978,8 @@ async function eseguiMapillaryVaA(latLng) {
 async function mostraImmagineMapillary(img, heading) {
     await caricaMapillaryJS();
     mostraFotoMapillary();
-    mlyImgCorr = { id: img.id, lat: img.lat, lng: img.lng, sequenza: img.sequenza || null };
+    mlyImgCorr = { id: img.id, lat: img.lat, lng: img.lng, sequenza: img.sequenza || null, pano: !!img.pano, data: img.data != null ? img.data : null };
+    ricordaFoto(img.id);
     if (!mlyViewer) {
         mlyImmagineId = img.id;
         mlyViewer = new window.mapillary.Viewer({
@@ -952,6 +989,7 @@ async function mostraImmagineMapillary(img, heading) {
             component: { cover: false }
         });
         mlyViewer.on('image', onImmagineMapillary);
+        if (typeof window.comandiViewerPronto === 'function') window.comandiViewerPronto(mlyViewer);
     } else if (mlyImmagineId !== img.id) {
         mlyImmagineId = img.id;
         try { await mlyViewer.moveTo(img.id); } catch (e) { /* spostamento annullato da uno più recente */ }
@@ -962,6 +1000,7 @@ async function mostraImmagineMapillary(img, heading) {
         const x = ((0.5 + diffFirmata(heading, img.angolo) / 360) % 1 + 1) % 1;
         try { await mlyViewer.setCenter([x, 0.5]); } catch (e) { /* ignorato */ }
     }
+    if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
 }
 
 // Se l'utente si sposta dentro la foto Mapillary (frecce), la mappa lo segue.
@@ -970,10 +1009,15 @@ function onImmagineMapillary(e) {
     if (!img || img.id === mlyImmagineId) return;
     mlyImmagineId = img.id;
     const ll = img.lngLat || img.originalLngLat;
-    if (ll) mlyImgCorr = { id: img.id, lat: ll.lat, lng: ll.lng, sequenza: img.sequenceId || null };
+    if (ll) {
+        mlyImgCorr = { id: img.id, lat: ll.lat, lng: ll.lng, sequenza: img.sequenceId || null,
+            pano: img.cameraType === 'spherical', data: img.capturedAt != null ? img.capturedAt : null };
+    }
+    ricordaFoto(img.id);
     if (ll && fonteFoto === 'mapillary') {
         gestisciPosizione(new google.maps.LatLng(ll.lat, ll.lng), 'mapillary');
     }
+    if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
 }
 
 /* ===== Camminare avanti e indietro, come le frecce di Street View ===== */
@@ -999,16 +1043,16 @@ async function direzioneSguardo() {
     return null;
 }
 
-// Foto Mapillary davanti a quella in vista: nella direzione richiesta, a circa 12 m (o la più vicina utile),
-// restando se possibile nella stessa sequenza.
-async function passoMapillary(dir) {
-    let c = mlyImgCorr;
-    if (!c) {
-        const p = posizioneCorrente();
-        if (!p) return null;
-        c = { id: null, lat: p.lat(), lng: p.lng(), sequenza: mlySequenza };
-    }
-    const lista = await elencoMapillary(c.lat, c.lng, 0.0008, 120);
+// Quanto è permissivo ogni tentativo di trovare la foto davanti: si parte stretti e si allarga,
+// così non ci si pianta contro un palo, in una curva o in una rotonda.
+const LIVELLI_PASSO = [
+    { dMin: 4,   dMax: 85,  cono: 50,  ideale: 12 },
+    { dMin: 2.5, dMax: 85,  cono: 85,  ideale: 14 },
+    { dMin: 2.5, dMax: 150, cono: 110, ideale: 25 }
+];
+
+function trovaPasso(lista, c, dir, liv) {
+    const L = LIVELLI_PASSO[liv];
     let migliore = null, punteggio = Infinity;
     for (const f of lista) {
         if (f.id === c.id) continue;
@@ -1016,23 +1060,87 @@ async function passoMapillary(dir) {
         if (!g || !g.coordinates) continue;
         const flng = g.coordinates[0], flat = g.coordinates[1];
         const dist = distanzaM(c.lat, c.lng, flat, flng);
-        if (dist < 4 || dist > 85) continue;
+        if (dist < L.dMin || dist > L.dMax) continue;
         const scarto = diffAngolo(rotta(c.lat, c.lng, flat, flng), dir);
-        if (scarto > 50) continue;
-        let p = Math.abs(dist - 12) + scarto / 50 * 20;
+        if (scarto > L.cono) continue;
+        let p = Math.abs(dist - L.ideale) + scarto / L.cono * 20;
         if (!f.is_pano && f.compass_angle != null) p += diffAngolo(f.compass_angle, dir) / 180 * 25;
         if (c.sequenza && f.sequence && f.sequence !== c.sequenza) p += 20;
-        if (p < punteggio) {
-            punteggio = p;
-            migliore = { id: f.id, lat: flat, lng: flng, pano: !!f.is_pano, angolo: f.compass_angle, thumb: f.thumb_256_url || null, sequenza: f.sequence || null, distanza: dist };
-        }
+        p += penalitaData(f);
+        if (mlyStorico.includes(f.id)) p += 35;
+        if (p < punteggio) { punteggio = p; migliore = fotoDaElenco(f, flat, flng, dist); }
     }
-    if (!migliore) return null;
-    await mostraImmagineMapillary(migliore, dir);
-    mlySequenza = migliore.sequenza || null;
+    return migliore;
+}
+
+// Si segue la stessa sequenza anche se la strada gira (curve, rotonde): niente cono stretto.
+function lungoSequenza(lista, c, dir, maxDist) {
+    if (!c.sequenza) return null;
+    let migliore = null, punteggio = Infinity;
+    for (const f of lista) {
+        if (f.id === c.id || f.sequence !== c.sequenza) continue;
+        const g = f.computed_geometry || f.geometry;
+        if (!g || !g.coordinates) continue;
+        const flng = g.coordinates[0], flat = g.coordinates[1];
+        const dist = distanzaM(c.lat, c.lng, flat, flng);
+        if (dist < 2.5 || dist > maxDist) continue;
+        const scarto = diffAngolo(rotta(c.lat, c.lng, flat, flng), dir);
+        if (scarto > 120) continue;
+        let p = dist + scarto / 120 * 30 + penalitaData(f);
+        if (mlyStorico.includes(f.id)) p += 35;
+        if (p < punteggio) { punteggio = p; migliore = fotoDaElenco(f, flat, flng, dist); }
+    }
+    return migliore;
+}
+
+// Ultima risorsa: tratto senza foto. Si salta alla prima foto che si trova più avanti (fino a circa 350 m).
+function trovaSalto(lista, c, dir) {
+    let migliore = null, punteggio = Infinity;
+    for (const f of lista) {
+        if (f.id === c.id) continue;
+        const g = f.computed_geometry || f.geometry;
+        if (!g || !g.coordinates) continue;
+        const flng = g.coordinates[0], flat = g.coordinates[1];
+        const dist = distanzaM(c.lat, c.lng, flat, flng);
+        if (dist < 60 || dist > 350) continue;
+        const scarto = diffAngolo(rotta(c.lat, c.lng, flat, flng), dir);
+        if (scarto > 60) continue;
+        let p = dist + scarto / 60 * 80 + penalitaData(f);
+        if (c.sequenza && f.sequence !== c.sequenza) p += 40;
+        if (mlyStorico.includes(f.id)) p += 35;
+        if (p < punteggio) { punteggio = p; migliore = fotoDaElenco(f, flat, flng, dist); }
+    }
+    return migliore;
+}
+
+// Foto Mapillary davanti a quella in vista, nella direzione richiesta. Si allarga la ricerca passo dopo passo.
+// opz.salta: se più avanti non c'è nulla, salta il tratto senza foto.
+async function passoMapillary(dir, opz) {
+    opz = opz || {};
+    let c = mlyImgCorr;
+    if (!c) {
+        const p = posizioneCorrente();
+        if (!p) return null;
+        c = { id: null, lat: p.lat(), lng: p.lng(), sequenza: mlySequenza };
+    }
+    const lista = await elencoMapillary(c.lat, c.lng, 0.0008, 120);
+    let m = trovaPasso(lista, c, dir, 0) || trovaPasso(lista, c, dir, 1) || lungoSequenza(lista, c, dir, 85);
+    if (!m) {
+        const larga = await elencoMapillary(c.lat, c.lng, 0.0014, 200);
+        m = trovaPasso(larga, c, dir, 2) || lungoSequenza(larga, c, dir, 150);
+    }
+    let salto = 0;
+    if (!m && opz.salta) {
+        const lontana = await elencoMapillary(c.lat, c.lng, 0.0030, 300);
+        m = trovaSalto(lontana, c, dir);
+        if (m) salto = m.distanza;
+    }
+    if (!m) return null;
+    await mostraImmagineMapillary(m, dir);
+    mlySequenza = m.sequenza || null;
     nascondiMessaggioFoto();
-    gestisciPosizione(new google.maps.LatLng(migliore.lat, migliore.lng), 'mapillary');
-    return { marcia: rotta(c.lat, c.lng, migliore.lat, migliore.lng) };
+    gestisciPosizione(new google.maps.LatLng(m.lat, m.lng), 'mapillary');
+    return { marcia: rotta(c.lat, c.lng, m.lat, m.lng), salto: salto };
 }
 
 // Street View: si segue il collegamento più vicino alla direzione voluta.
@@ -1044,7 +1152,7 @@ function passoGoogle(dir) {
         const d = diffAngolo(l.heading, dir);
         if (d < scarto) { scarto = d; scelto = l; }
     }
-    if (!scelto || scarto > 60) return null;
+    if (!scelto || scarto > 100) return null;
     const r = consumaUso('panorami', { attesaMs: 0 });
     if (r === 'attesa') return { saltato: true };
     if (r === 'limite') { gestisciLimitePanorami(posizioneCorrente()); return { saltato: true }; }
@@ -1053,8 +1161,17 @@ function passoGoogle(dir) {
     return { marcia: scelto.heading };
 }
 
+// Se la foto tarda troppo non si resta bloccati: si riprova.
+function conTempo(promessa, ms) {
+    let t;
+    const scadenza = new Promise((_, ko) => { t = setTimeout(() => ko({ userMsg: 'La foto tarda ad arrivare: riprovo.' }), ms); });
+    return Promise.race([promessa, scadenza]).finally(() => clearTimeout(t));
+}
+
 // Un passo lungo la strada, senza percorso. verso: 1 = avanti, -1 = indietro.
 // Ritorna true (fatto), false (non c'è altro da quella parte) o 'attesa' (riprova).
+// opz.assistito (guida dei comandi da gioco): se davanti a sé non c'è nulla si prova lungo la strada
+// già percorsa e, per ultimo, si salta il tratto senza foto: si continua ad andare avanti.
 async function passoLibero(verso, opz) {
     opz = opz || {};
     if (passoInCorso) return 'attesa';
@@ -1068,9 +1185,22 @@ async function passoLibero(verso, opz) {
             dir = sguardo != null ? sguardo : (ultimaMarcia != null ? ultimaMarcia : 0);
             if (verso < 0) dir = (dir + 180) % 360;
         }
-        const esito = fotoVisibile === 'mapillary' ? await passoMapillary(dir) : passoGoogle(dir);
+        const prova = (d, salta) => fotoVisibile === 'mapillary'
+            ? conTempo(passoMapillary(d, { salta: salta }), 9000)
+            : Promise.resolve(passoGoogle(d));
+        let esito = await prova(dir, false);
+        if (!esito && opz.assistito && ultimaMarcia != null) {
+            const lungoStrada = verso < 0 ? (ultimaMarcia + 180) % 360 : ultimaMarcia;
+            if (diffAngolo(lungoStrada, dir) > 25) esito = await prova(lungoStrada, false);
+            if (!esito) esito = await prova(lungoStrada, true);
+        }
         if (esito && esito.saltato) return 'attesa';
-        if (esito) { ultimaMarcia = esito.marcia != null ? esito.marcia : dir; return true; }
+        if (esito) {
+            ultimaMarcia = esito.marcia != null ? esito.marcia : dir;
+            if (esito.salto) mostraMessaggio('Tratto senza foto: salto avanti di ' + Math.round(esito.salto) + ' m.', 3000);
+            if (typeof animaAvanzamento === 'function') animaAvanzamento(verso);
+            return true;
+        }
         if (!opz.silenzioso) mostraMessaggio(verso > 0 ? 'Davanti non ci sono altre foto.' : 'Dietro non ci sono altre foto.', 3500);
         return false;
     } catch (e) {
