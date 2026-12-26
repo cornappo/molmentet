@@ -84,10 +84,11 @@
         return Array.from(s).sort((x, y) => y - x);
     }
 
-    // Dopo tanti passi fatti solo inclinando, senza mai toccare lo schermo, si va in pausa: compare «Continua»
-    // (si riparte con quel tasto o con un tocco qualsiasi sullo schermo)
-    const MAX_PASSI_TILT = { google: 15, mapillary: 80 };
-    window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa, maxPassiTilt: MAX_PASSI_TILT };
+    // Dopo pochi passi di fila, con qualsiasi comando (inclinando, joystick, tasti), si va in pausa e compare
+    // «Continua»: si riparte con quel tasto o ripremendo (nuovo tocco, nuovo tasto). Chi vuole andare avanti
+    // senza pause, in futuro, sarà un'opzione a pagamento.
+    const MAX_PASSI = { google: 15, mapillary: 40 };
+    window.molmentetComandi = { posizioneBivio, etichettaBivio, curvaSterzo, curvaAvanti, scegliBivi, intervalloPasso, zonaMorta, anniDa, maxPassi: MAX_PASSI };
 
     /* ---------------- Ingressi ---------------- */
     const ingresso = {
@@ -149,6 +150,7 @@
 
     function tick() {
         if (!pronto()) return;
+        if (inPausa) { vel = 0; ferma(); return; }
         const L = lettura();
         const bersaglio = L.v;
         // Accelera in fretta, frena dolcemente
@@ -177,7 +179,7 @@
                 if (giroInCorso) return;
                 giroInCorso = true;
                 mlyViewer.getCenter()
-                    .then((c) => mlyViewer.setCenter([(((c[0] + t * (95 / 360) * dt) % 1) + 1) % 1, c[1]]))
+                    .then((c) => mlyViewer.setCenter([(((c[0] + t * (95 / 360) * dt) % 1) + 1) % 1, 0.5]))
                     .catch(() => { /* ignorato */ })
                     .then(() => { giroInCorso = false; });
             } else if (svoltaPronta && Math.abs(t) > 0.6) {
@@ -257,7 +259,7 @@
                 vel *= 0.4;
             } else {
                 window.animaAvanzamento(verso);
-                contaPassoInclinando();
+                contaPasso();
             }
             return;
         }
@@ -266,7 +268,7 @@
             avviso(verso > 0 ? 'Davanti non ci sono altre foto: gira o torna indietro.' : 'Dietro non ci sono altre foto.');
             vel *= 0.4;
         } else if (r === true) {
-            contaPassoInclinando();
+            contaPasso();
         }
     }
 
@@ -656,7 +658,7 @@
     let filtro = null;
     let finestra = [];           // ultimi 2 secondi di valori grezzi del sensore
     let appoggiato = false;      // telefono piatto o del tutto immobile (sul tavolo, in tasca): non si guida
-    let pausaTilt = false;       // troppi passi senza toccare lo schermo
+    let inPausa = false;         // troppi passi di fila senza un nuovo tocco o tasto
     let passiSenzaTocco = 0;
 
     // La freccetta blu (come quella di Google Maps) invita a piegare in avanti il telefono:
@@ -664,26 +666,26 @@
     function aggiornaInvito() {
         const area = $('foto-area');
         if (area) {
-            area.classList.toggle('invito', !!(tiltAttivo && !timer && !pausaTilt && !appoggiato));
-            area.classList.toggle('in-pausa', !!(tiltAttivo && pausaTilt));
+            area.classList.toggle('invito', !!(tiltAttivo && !timer && !inPausa && !appoggiato));
+            area.classList.toggle('in-pausa', inPausa);
         }
     }
 
-    function soloInclinazione() {
-        return !(ingresso.su || ingresso.giu || ingresso.sx || ingresso.dx || ingresso.btnAvanti || ingresso.btnIndietro || ingresso.corri || ingresso.shift)
-            && !ingresso.joyX && !ingresso.joyY && ingresso.tiltF !== 0;
-    }
-
-    function contaPassoInclinando() {
-        if (!tiltAttivo || !soloInclinazione()) return;
+    function contaPasso() {
         passiSenzaTocco++;
-        const max = MAX_PASSI_TILT[fotoVisibile === 'google' ? 'google' : 'mapillary'];
+        const max = MAX_PASSI[fotoVisibile === 'google' ? 'google' : 'mapillary'];
         if (passiSenzaTocco >= max) {
-            pausaTilt = true;
-            aggiornaInvito();
+            inPausa = true;
             ingresso.tilt = 0; ingresso.tiltF = 0; vel = 0;
             aggiornaIndicatore(0, 0);
+            aggiornaInvito();
         }
+    }
+
+    // Un tocco o un tasto nuovo = ci sono io: si azzera il conteggio e si riparte dalla pausa
+    function riprendi() {
+        passiSenzaTocco = 0;
+        if (inPausa) { inPausa = false; aggiornaInvito(); }
     }
 
     function ricentra() {
@@ -715,14 +717,14 @@
                 for (const f of finestra) { if (f[k] < mn) mn = f[k]; if (f[k] > mx) mx = f[k]; }
                 r = Math.max(r, mx - mn);
             }
-            fermo = r < 0.05;
+            fermo = r < 0.15;      // sensore che trema appena: telefono appoggiato (una mano muove di più)
         }
         if (fermo) {
             if (!appoggiato) { appoggiato = true; ricentra(); aggiornaInvito(); }
             return;
         }
         if (appoggiato) { appoggiato = false; aggiornaInvito(); }
-        if (pausaTilt) { ingresso.tilt = 0; ingresso.tiltF = 0; return; }
+        if (inPausa) { ingresso.tilt = 0; ingresso.tiltF = 0; return; }
         const k = IOS ? -1 : 1;                       // su iOS i segni sono opposti
         const gx = k * a.x, gy = k * a.y, gz = k * a.z;
         const ang = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
@@ -916,13 +918,6 @@
             if (cal) cal.addEventListener('click', centra);
             const jc = $('joy-centra');
             if (jc) jc.addEventListener('click', centra);
-            // Un tocco sullo schermo = ci sono io: si azzera il conteggio e si riparte dalla pausa
-            const continua = $('btn-continua');
-            if (continua) continua.addEventListener('click', () => { passiSenzaTocco = 0; pausaTilt = false; aggiornaInvito(); });
-            document.addEventListener('pointerdown', () => {
-                passiSenzaTocco = 0;
-                if (pausaTilt) { pausaTilt = false; passiSenzaTocco = 0; aggiornaInvito(); }
-            }, true);
             window.addEventListener('orientationchange', ricentra);
             document.addEventListener('visibilitychange', () => { if (document.hidden) ricentra(); });
             // Android: l'inclinazione è accesa di base. Su iPhone si accende col pulsante (serve un tocco per il permesso).
@@ -939,7 +934,17 @@
         if (chiudi) chiudi.addEventListener('click', chiudiSheet);
     }
 
+    // Pausa dopo pochi passi: «Continua», un nuovo tocco o un nuovo tasto fanno ripartire (anche sul computer).
+    // Va registrata per prima, così il tocco o il tasto che riparte arriva prima di quello che muove.
+    function iniziaPausa() {
+        const continua = $('btn-continua');
+        if (continua) continua.addEventListener('click', riprendi);
+        document.addEventListener('pointerdown', riprendi, true);
+        document.addEventListener('keydown', (e) => { if (!e.repeat) riprendi(); }, true);
+    }
+
     function init() {
+        iniziaPausa();
         iniziaJoystick();
         iniziaPulsanti();
         iniziaTastiera();

@@ -361,10 +361,11 @@ function inizializzaConfigurazioneMaps() {
 }
 
 function initMap() {
-    const udine = { lat: 46.0611, lng: 13.2381 };
+    // Punto di partenza: viale Volontari della Libertà a Udine (una strada dritta)
+    const udine = { lat: 46.0717, lng: 13.2347 };
     map = new google.maps.Map(document.getElementById("map"), {
         center: udine,
-        zoom: 13,
+        zoom: 15,
         streetViewControl: false
     });
 
@@ -486,7 +487,7 @@ function initMap() {
     aggiornaUIFoto();
     if (typeof window.comandiMappaPronta === 'function') window.comandiMappaPronta();
 
-    // Si parte senza percorso: mappa e foto su Udine. Il percorso si sceglie quando serve.
+    // Si parte senza percorso: mappa e foto su viale Volontari della Libertà, a Udine. Il percorso si sceglie quando serve.
     aggiornaStatoComandi();
     if (fonteFoto === 'mapillary') setFotoPos(new google.maps.LatLng(udine.lat, udine.lng), { forza: true });
     if (vorreiMapillary) {
@@ -739,7 +740,7 @@ function salvaTokenMapillary() {
     tokenBoxAperto = false;
     if (mlyViewer) { try { mlyViewer.remove(); } catch (e) { /* ignorato */ } mlyViewer = null; mlyImmagineId = null; }
     mlySequenza = null;
-    mlyCache.clear();
+    mlySvuotaCache();
     impostaFonteFoto('mapillary', { forza: true });
 }
 
@@ -821,15 +822,10 @@ function caricaMapillaryJS() {
     return mlyCaricando;
 }
 
-// Elenco delle foto Mapillary in un riquadro attorno al punto ('d' = mezza larghezza in gradi di latitudine).
-async function elencoMapillary(lat, lng, d, limite) {
-    const chiave = d + '|' + lat.toFixed(4) + ',' + lng.toFixed(4);
-    const inCache = mlyCache.get(chiave);
-    if (inCache) return inCache;
+// Scarica l'elenco delle foto Mapillary in un riquadro (south, west, north, east).
+async function scaricaElencoMapillary(s, w, n, e, limite) {
     if (consumaUso('mapillary', { attesaMs: 0 }) !== 'ok') throw { userMsg: 'Limite delle richieste a Mapillary raggiunto.' };
-
-    const dLng = d / Math.cos(lat * Math.PI / 180);
-    const bbox = [lng - dLng, lat - d, lng + dLng, lat + d].map(n => n.toFixed(6)).join(',');
+    const bbox = [w, s, e, n].map(x => x.toFixed(6)).join(',');
     const url = 'https://graph.mapillary.com/images?access_token=' + encodeURIComponent(mlyToken)
         + '&fields=id,geometry,computed_geometry,compass_angle,is_pano,captured_at,thumb_256_url,sequence'
         + '&bbox=' + bbox + '&limit=' + limite;
@@ -842,7 +838,7 @@ async function elencoMapillary(lat, lng, d, limite) {
     if (r.status === 400 || r.status === 401 || r.status === 403) {
         // Il codice 100 di Facebook/Meta vuol dire «richiesta non valida», non «token sbagliato»
         let codice = null;
-        try { const j = await r.clone().json(); codice = j && j.error && j.error.code; } catch (e) { /* ignorato */ }
+        try { const j = await r.clone().json(); codice = j && j.error && j.error.code; } catch (x) { /* ignorato */ }
         if (r.status === 400 && codice === 100) throw { userMsg: 'Mapillary ha rifiutato la richiesta.' };
         if (!mlyTokenDalServer) { lsSet('molmentet_mly_token', ''); mlyToken = null; }
         aggiornaUIFoto();
@@ -851,7 +847,69 @@ async function elencoMapillary(lat, lng, d, limite) {
     if (r.status === 429) throw { userMsg: 'Troppe richieste a Mapillary: riprova tra poco.' };
     if (!r.ok) throw { userMsg: 'Mapillary ha risposto con un errore (' + r.status + ').' };
     const json = await r.json();
-    const lista = (json && json.data) || [];
+    return (json && json.data) || [];
+}
+
+/* Cache degli elenchi: camminando, ogni passo chiedeva a Mapillary un riquadro nuovo (due o tre richieste
+   per passo). Ora si scarica una volta un riquadro largo (circa 500 m) e i passi vicini lo riusano senza
+   chiedere altro. Se in una zona ci sono troppe foto (elenco pieno) si torna a chiedere il riquadro preciso. */
+const MLY_LARGO = 0.0022;           // mezza ampiezza del riquadro largo, in gradi di latitudine (circa 245 m)
+const MLY_LIMITE_LARGO = 1000;
+const mlyRiquadri = [];             // riquadri larghi scaricati per intero: { s, w, n, e, lista }
+const mlyInVolo = [];               // riquadri larghi in arrivo: { s, w, n, e, p }
+const mlyPiene = [];                // zone con troppe foto: { lat, lng }
+let mlyLargoKo = false;             // se Mapillary rifiuta la richiesta larga, si usa solo quella precisa
+
+function mlyFiltra(lista, s, w, n, e) {
+    return lista.filter((f) => {
+        const g = f.computed_geometry || f.geometry;
+        if (!g || !g.coordinates) return false;
+        const x = g.coordinates[0], y = g.coordinates[1];
+        return x >= w && x <= e && y >= s && y <= n;
+    });
+}
+function mlyCopre(r, s, w, n, e) { return r.s <= s && r.n >= n && r.w <= w && r.e >= e; }
+function mlySvuotaCache() { mlyCache.clear(); mlyRiquadri.length = 0; mlyInVolo.length = 0; mlyPiene.length = 0; mlyLargoKo = false; }
+
+// Elenco delle foto Mapillary in un riquadro attorno al punto ('d' = mezza larghezza in gradi di latitudine).
+async function elencoMapillary(lat, lng, d, limite) {
+    const cosL = Math.cos(lat * Math.PI / 180);
+    const dLng = d / cosL;
+    const s = lat - d, n = lat + d, w = lng - dLng, e = lng + dLng;
+
+    if (d <= 0.0014 && !mlyLargoKo) {
+        for (const r of mlyRiquadri) if (mlyCopre(r, s, w, n, e)) return mlyFiltra(r.lista, s, w, n, e);
+        for (const r of mlyInVolo) {
+            if (!mlyCopre(r, s, w, n, e)) continue;
+            try { const l = await r.p; if (l) return mlyFiltra(l, s, w, n, e); } catch (x) { /* si rifà preciso */ }
+            break;
+        }
+        const piena = mlyPiene.some((z) => Math.abs(z.lat - lat) < 0.004 && Math.abs(z.lng - lng) < 0.004 / cosL);
+        if (!piena) {
+            const r = { s: lat - MLY_LARGO, n: lat + MLY_LARGO, w: lng - MLY_LARGO / cosL, e: lng + MLY_LARGO / cosL };
+            r.p = scaricaElencoMapillary(r.s, r.w, r.n, r.e, MLY_LIMITE_LARGO).then((lista) => {
+                if (lista.length >= MLY_LIMITE_LARGO) { mlyPiene.push({ lat: lat, lng: lng }); return null; }
+                mlyRiquadri.push({ s: r.s, w: r.w, n: r.n, e: r.e, lista: lista });
+                if (mlyRiquadri.length > 8) mlyRiquadri.shift();
+                return lista;
+            });
+            mlyInVolo.push(r);
+            const togli = () => { const i = mlyInVolo.indexOf(r); if (i >= 0) mlyInVolo.splice(i, 1); };
+            r.p.then(togli, togli);
+            try {
+                const lista = await r.p;
+                if (lista) return mlyFiltra(lista, s, w, n, e);
+            } catch (x) {
+                if (x && (x.tokenKo || /Limite|Troppe/.test(x.userMsg || ''))) throw x;
+                mlyLargoKo = true;             // richiesta larga rifiutata: da ora solo quelle precise
+            }
+        }
+    }
+
+    const chiave = d + '|' + lat.toFixed(4) + ',' + lng.toFixed(4);
+    const inCache = mlyCache.get(chiave);
+    if (inCache) return inCache;
+    const lista = await scaricaElencoMapillary(s, w, n, e, limite);
     if (mlyCache.size > 300) mlyCache.clear();
     mlyCache.set(chiave, lista);
     return lista;
@@ -983,8 +1041,20 @@ async function mostraImmagineMapillary(img, heading) {
     if (img.pano && heading != null && img.angolo != null) {
         const x = ((0.5 + diffFirmata(heading, img.angolo) / 360) % 1 + 1) % 1;
         try { await mlyViewer.setCenter([x, 0.5]); } catch (e) { /* ignorato */ }
+    } else {
+        await raddrizzaSguardo();
     }
     if (typeof window.comandiFotoCambiata === 'function') window.comandiFotoCambiata();
+}
+
+// Le foto a 360° si guardano all'altezza della strada: a ogni foto nuova lo sguardo si rimette all'orizzonte
+// (il visualizzatore tiene l'inclinazione della foto prima, e passo dopo passo la vista «si impenna»).
+async function raddrizzaSguardo() {
+    try {
+        if (!mlyViewer || !mlyImgCorr || !mlyImgCorr.pano) return;
+        const c = await mlyViewer.getCenter();
+        if (Math.abs(c[1] - 0.5) > 0.02) await mlyViewer.setCenter([c[0], 0.5]);
+    } catch (e) { /* ignorato */ }
 }
 
 // Se l'utente si sposta dentro la foto Mapillary (frecce), la mappa lo segue.
@@ -998,6 +1068,7 @@ function onImmagineMapillary(e) {
             pano: img.cameraType === 'spherical', data: img.capturedAt != null ? img.capturedAt : null };
     }
     ricordaFoto(img.id);
+    raddrizzaSguardo();
     if (ll && fonteFoto === 'mapillary') {
         gestisciPosizione(new google.maps.LatLng(ll.lat, ll.lng), 'mapillary');
     }
@@ -1444,14 +1515,14 @@ function aggiornaIndicePercorsoPiuVicino(targetPos) {
 
 // La riproduzione automatica si ferma da sola dopo un certo numero di passi: con Google ogni foto
 // conta nel limite giornaliero, e così non si consuma niente se ci si dimentica di fermarla.
-const MAX_PASSI_AUTO = { google: 20, mapillary: 400 };
+const MAX_PASSI_AUTO = { google: 15, mapillary: 40 };
 let passiAuto = 0;
 function passoAutoFinito() {
     passiAuto++;
     const max = MAX_PASSI_AUTO[fotoVisibile === 'google' ? 'google' : 'mapillary'];
     if (passiAuto <= max) return false;
     fermaRiproduzione();
-    mostraMessaggio('Riproduzione in pausa: tocca Play per continuare.', 5000);
+    mostraMessaggio('Pausa: tocca Play per continuare.', 5000);
     return true;
 }
 // Con la pagina in secondo piano non si va avanti
