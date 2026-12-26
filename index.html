@@ -100,6 +100,15 @@
                     <div class="foto-nota" id="uso-oggi"></div>
                 </div>
 
+                <div class="foto-box" id="comandi-box">
+                    <div class="foto-box-title">Comandi di guida</div>
+                    <label class="chk"><input type="checkbox" id="chk-joy"> Joystick sullo schermo</label>
+                    <label class="chk" id="riga-tilt" style="display:none;"><input type="checkbox" id="chk-tilt"> Inclina il telefono per girare</label>
+                    <label class="chk" id="riga-tilt-inv" style="display:none;"><input type="checkbox" id="chk-tilt-inv"> Sterzo al contrario</label>
+                    <button class="secondary-btn" id="btn-tilt-calibra" style="display:none;">Telefono dritto: ricalibra</button>
+                    <div class="foto-nota">Joystick: su avanti, giù indietro, ai lati gira. Tastiera: W A S D, Maiusc per correre, R mezzo giro. Il tasto 📅 sulla foto sceglie l'anno delle foto.</div>
+                </div>
+
                 <!-- Box Importazione GPX e My Maps -->
                 <div class="gpx-import-box" style="margin-top: 15px; display: flex; flex-direction: column; gap: 8px;">
                     <label class="file-label secondary-btn" style="text-align: center; cursor: pointer; background: #f1f3f4; padding: 8px; border-radius: 4px; display: block; border: 1px solid #dadce0;">
@@ -129,8 +138,36 @@
                 <div id="foto-msg"></div>
                 <!-- Frecce come in Street View: si vedono sulla foto Mapillary -->
                 <div id="frecce-foto" class="frecce-foto">
-                    <button type="button" id="freccia-avanti" onclick="stepRouteForward(1)" title="Avanti"><span class="material-icons">keyboard_arrow_up</span><small>Avanti</small></button>
-                    <button type="button" id="freccia-indietro" onclick="stepRouteForward(-1)" title="Indietro"><span class="material-icons">keyboard_arrow_down</span><small>Indietro</small></button>
+                    <button type="button" id="freccia-avanti" title="Avanti (tieni premuto per camminare)"><span class="material-icons">keyboard_arrow_up</span><small>Avanti</small></button>
+                    <button type="button" id="freccia-indietro" title="Indietro (tieni premuto per camminare)"><span class="material-icons">keyboard_arrow_down</span><small>Indietro</small></button>
+                </div>
+
+                <!-- Frecce dei bivi sulle foto Mapillary -->
+                <div id="bivi-foto" class="bivi-foto" aria-label="Svolte e incroci"></div>
+
+                <!-- Anno della foto e «viaggio nel tempo» -->
+                <button type="button" id="anno-chip" class="anno-chip" style="display:none;" aria-haspopup="dialog" title="Foto di altre date">
+                    <span class="material-icons">history</span><span id="anno-chip-txt"></span>
+                </button>
+                <div id="anni-sheet" class="anni-sheet" style="display:none;" role="dialog" aria-label="Viaggia nel tempo">
+                    <div class="anni-titolo"><span>Viaggia nel tempo</span><button type="button" id="anni-chiudi" aria-label="Chiudi">✕</button></div>
+                    <div class="anni-nota" id="anni-nota"></div>
+                    <div class="anni-lista" id="anni-lista"></div>
+                </div>
+
+                <!-- Comandi da gioco: joystick a sinistra, azioni a destra -->
+                <div id="joy" class="joy" aria-label="Joystick">
+                    <div id="joy-base" class="joy-base">
+                        <span class="joy-v joy-su" aria-hidden="true">▲</span>
+                        <span class="joy-v joy-giu" aria-hidden="true">▼</span>
+                        <span class="joy-v joy-sx" aria-hidden="true">◀</span>
+                        <span class="joy-v joy-dx" aria-hidden="true">▶</span>
+                        <div id="joy-stick" class="joy-stick"></div>
+                    </div>
+                </div>
+                <div id="azioni-gioco" class="azioni-gioco">
+                    <button type="button" id="btn-corri" title="Tieni premuto per correre"><span class="material-icons">directions_run</span><small>Corri</small></button>
+                    <button type="button" id="btn-dietro" title="Mezzo giro"><span class="material-icons">replay</span><small>Dietro</small></button>
                 </div>
             </div>
         </div>
@@ -148,7 +185,9 @@
         <div id="hint-mobile" style="display:none;">
             <b>Come si usa</b>
             <ul>
-                <li><b>Frecce</b> e <b>Riproduci</b>: vai avanti e indietro lungo la strada.</li>
+                <li><b>Joystick</b> sulla foto: su avanti, giù indietro, ai lati gira. <b>Corri</b> per andare più veloce.</li>
+                <li><b>Frecce sulla foto</b> (bivi): toccale per girare agli incroci. <b>📅</b> sceglie l'anno delle foto.</li>
+                <li><b>Riproduci</b>: va avanti da solo lungo la strada.</li>
                 <li><b>Tocca la mappa</b> per portare la foto in quel punto.</li>
                 <li><b>Tieni premuto</b> sulla mappa per un'anteprima.</li>
                 <li><b>Percorso</b> (facoltativo): scegli partenza e arrivo.</li>
@@ -179,5 +218,6 @@
     <div id="toast" role="status" aria-live="polite"></div>
 
     <script src="script.js" defer></script>
+    <script src="comandi.js" defer></script>
 </body>
 </html>
