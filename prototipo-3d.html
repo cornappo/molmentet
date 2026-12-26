@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Prototipo · vista ricostruita</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #9ec9ee; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    #map { position: absolute; inset: 0; touch-action: none; }
+    #etichetta {
+        position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 5;
+        background: rgba(20, 20, 20, 0.78); color: #fff; padding: 7px 14px; border-radius: 18px;
+        font-size: 14px; font-weight: 600; white-space: nowrap; pointer-events: none;
+    }
+    #stato {
+        position: absolute; top: 48px; left: 10px; z-index: 5; max-width: 70vw;
+        background: rgba(255, 255, 255, 0.82); color: #222; padding: 5px 9px; border-radius: 8px;
+        font-size: 12px; line-height: 1.35; pointer-events: none;
+    }
+    #comandi { position: absolute; left: 0; right: 0; bottom: 34px; z-index: 6; display: flex; justify-content: space-between; align-items: flex-end; padding: 0 14px; pointer-events: none; }
+    .gruppo { display: flex; gap: 10px; align-items: flex-end; pointer-events: auto; }
+    .tasto {
+        width: 58px; height: 58px; border-radius: 50%; border: 0; font-size: 26px; line-height: 1;
+        background: rgba(255, 255, 255, 0.9); color: #1a1a1a; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        user-select: none; -webkit-user-select: none; touch-action: none;
+    }
+    .tasto:active, .tasto.premuto { background: #ffd54f; }
+    .interruttori { position: absolute; left: 0; right: 0; bottom: 102px; z-index: 6; display: flex; gap: 8px; justify-content: center; pointer-events: none; }
+    .interruttori .int { pointer-events: auto; }
+    .int {
+        border: 0; border-radius: 18px; padding: 9px 14px; font-size: 14px; font-weight: 600;
+        background: rgba(255, 255, 255, 0.9); color: #1a1a1a; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+    .int.attivo { background: #1a73e8; color: #fff; }
+    #crediti {
+        position: absolute; right: 8px; top: 48px; z-index: 5; max-width: 46vw; font-size: 11px; line-height: 1.3;
+        background: rgba(255, 255, 255, 0.82); color: #333; padding: 5px 8px; border-radius: 8px; display: none;
+    }
+    #crediti.aperto { display: block; }
+    #btn-info { position: absolute; right: 8px; top: 10px; z-index: 6; width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(255,255,255,0.9); font-weight: 700; font-size: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); }
+    .maplibregl-ctrl-attrib { font-size: 10px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="etichetta">Vista ricostruita · non è una foto</div>
+<div id="stato">Carico terreno ed edifici…</div>
+<button id="btn-info" aria-label="Fonti e note">i</button>
+<div id="crediti">
+    <b>Fonti</b><br>
+    Terreno: Terrain Tiles su AWS (dati SRTM e altri modelli aperti).<br>
+    Edifici e strade: © OpenStreetMap contributors, tramite OpenFreeMap e OpenMapTiles.<br>
+    Satellite (opzionale): Sentinel-2 cloudless di EOX IT Services GmbH (contiene dati Copernicus Sentinel modificati), solo uso non commerciale.<br>
+    Dove l'altezza di un edificio non è scritta, si usa 9 m: è una stima.<br>
+    Vista ricostruita: non è una foto e può differire dalla realtà.
+</div>
+<div class="interruttori" id="interruttori">
+    <button class="int" id="i-corri">Corri</button>
+    <button class="int" id="i-edifici">Edifici</button>
+    <button class="int" id="i-sat">Satellite</button>
+</div>
+<div id="comandi">
+    <div class="gruppo">
+        <button class="tasto" id="b-sx" aria-label="Gira a sinistra">◀</button>
+        <button class="tasto" id="b-dx" aria-label="Gira a destra">▶</button>
+    </div>
+    <div class="gruppo">
+        <button class="tasto" id="b-ind" aria-label="Indietro">▼</button>
+        <button class="tasto" id="b-av" aria-label="Avanti">▲</button>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script>
+(function () {
+    'use strict';
+    const P = new URLSearchParams(location.search);
+    const num = (k, d) => { const v = parseFloat(P.get(k)); return isFinite(v) ? v : d; };
+    const $ = (id) => document.getElementById(id);
+
+    // Punto di partenza: si può cambiare con ?lat=46.06&lng=13.23&dir=90 (dir = direzione in gradi dal nord)
+    const S = {
+        lat: num('lat', 46.0636), lng: num('lng', 13.2346), dir: num('dir', 0),
+        alza: num('alza', 2),                 // sguardo verso l'alto (+) o il basso (-), in gradi
+        corri: false, sat: P.get('sat') === '1', edifici: true
+    };
+    const ALTEZZA_OCCHI = 1.7;                // metri sopra il terreno
+    const DISTANZA_MIRA = 120;                // metri davanti a cui guarda la camera
+    const V_CAMMINA = 1.6, V_CORRI = 5;       // metri al secondo
+    const V_GIRO = 70;                        // gradi al secondo con i tasti
+    const STILE = window.PROTO_STILE || 'https://tiles.openfreemap.org/styles/liberty';
+
+    let quota = 0;                            // altezza del terreno sotto la camera (m sul livello del mare)
+    let idEdifici = null;
+    let pronto = false;
+    const tasti = { av: 0, ind: 0, sx: 0, dx: 0 };
+
+    const map = new maplibregl.Map({
+        container: 'map', style: STILE, center: [S.lng, S.lat], zoom: 17, pitch: 80,
+        minPitch: 0, maxPitch: 120, interactive: false, attributionControl: { compact: true }
+    });
+
+    function destinazione(lat, lng, gradi, metri) {
+        const r = gradi * Math.PI / 180;
+        return {
+            lat: lat + metri * Math.cos(r) / 111320,
+            lng: lng + metri * Math.sin(r) / (111320 * Math.cos(lat * Math.PI / 180))
+        };
+    }
+
+    function posiziona() {
+        let el = null;
+        try { el = map.queryTerrainElevation([S.lng, S.lat]); } catch (e) { /* terreno non ancora pronto */ }
+        if (typeof el === 'number' && isFinite(el)) quota = el;
+        const mira = destinazione(S.lat, S.lng, S.dir, DISTANZA_MIRA);
+        const altMira = quota + ALTEZZA_OCCHI + DISTANZA_MIRA * Math.tan(S.alza * Math.PI / 180);
+        const o = map.calculateCameraOptionsFromTo(
+            new maplibregl.LngLat(S.lng, S.lat), quota + ALTEZZA_OCCHI,
+            new maplibregl.LngLat(mira.lng, mira.lat), altMira);
+        map.jumpTo(o);
+    }
+
+    function aggiungiTerreno() {
+        if (!map.getSource('dem')) {
+            map.addSource('dem', {
+                type: 'raster-dem', encoding: 'terrarium', tileSize: 256, maxzoom: 15,
+                tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+                attribution: 'Terrain Tiles su AWS'
+            });
+        }
+        map.setTerrain({ source: 'dem', exaggeration: 1 });
+    }
+
+    function aggiungiEdifici() {
+        const stile = map.getStyle();
+        const esistente = stile.layers.find((l) => l.type === 'fill-extrusion');
+        if (esistente) { idEdifici = esistente.id; return; }
+        let sorgente = Object.keys(stile.sources).find((k) => stile.sources[k].type === 'vector');
+        if (!sorgente) {
+            sorgente = 'ofm';
+            map.addSource(sorgente, { type: 'vector', url: 'https://tiles.openfreemap.org/planet' });
+        }
+        map.addLayer({
+            id: 'edifici-3d', type: 'fill-extrusion', source: sorgente, 'source-layer': 'building', minzoom: 13,
+            filter: ['!=', ['get', 'hide_3d'], true],
+            paint: {
+                'fill-extrusion-color': '#d9d3c7',
+                'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
+                'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+                'fill-extrusion-opacity': 1
+            }
+        });
+        idEdifici = 'edifici-3d';
+    }
+
+    function applicaSuolo() {
+        if (!map.getSource('sat')) {
+            map.addSource('sat', {
+                type: 'raster', tileSize: 256, maxzoom: 14,
+                tiles: ['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg'],
+                attribution: 'Sentinel-2 cloudless by EOX IT Services GmbH (contiene dati Copernicus Sentinel 2020), solo uso non commerciale'
+            });
+            const primo = map.getStyle().layers.find((l) => l.type !== 'background' && l.type !== 'fill');
+            map.addLayer({ id: 'suolo-sat', type: 'raster', source: 'sat', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 } }, primo && primo.id);
+        }
+        map.setLayoutProperty('suolo-sat', 'visibility', S.sat ? 'visible' : 'none');
+        // Con il satellite si nascondono i colori piatti della mappa (prati, boschi, acqua)
+        for (const l of map.getStyle().layers) {
+            if (l.type === 'fill') map.setLayoutProperty(l.id, 'visibility', S.sat ? 'none' : 'visible');
+        }
+        $('i-sat').classList.toggle('attivo', S.sat);
+    }
+
+    function applicaEdifici() {
+        if (idEdifici) map.setLayoutProperty(idEdifici, 'visibility', S.edifici ? 'visible' : 'none');
+        $('i-edifici').classList.toggle('attivo', S.edifici);
+    }
+
+    map.on('load', () => {
+        try { aggiungiTerreno(); } catch (e) { console.warn('terreno', e); }
+        // Senza questo la camera si abbassa fino al terreno del punto che guarda e finisce sotto il suolo
+        try { map.setCenterClampedToGround(false); } catch (e) { console.warn('altezza camera', e); }
+        try { aggiungiEdifici(); } catch (e) { console.warn('edifici', e); }
+        try { applicaSuolo(); } catch (e) { console.warn('suolo', e); }
+        try {
+            map.setSky({
+                'sky-color': '#8fc1ee', 'horizon-color': '#eaf2f8', 'fog-color': '#eaf2f8',
+                'sky-horizon-blend': 0.5, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.55, 'atmosphere-blend': 0.8
+            });
+        } catch (e) { /* cielo semplice */ }
+        applicaEdifici();
+        pronto = true;
+        posiziona();
+    });
+
+    // Quando arriva il terreno si corregge l'altezza della camera
+    let rinvio = null;
+    map.on('sourcedata', (e) => {
+        if (e.sourceId === 'dem' && e.isSourceLoaded) {
+            clearTimeout(rinvio);
+            rinvio = setTimeout(posiziona, 150);
+        }
+    });
+    map.on('error', (e) => {
+        const m = (e && e.error && e.error.message) || 'errore';
+        $('stato').textContent = 'Problema: ' + m;
+    });
+
+    /* ---- Movimento ---- */
+    let ultimo = performance.now();
+    function ciclo(t) {
+        const dt = Math.min(0.5, (t - ultimo) / 1000);
+        ultimo = t;
+        const v = (tasti.av - tasti.ind) * (S.corri ? V_CORRI : V_CAMMINA);
+        const g = (tasti.dx - tasti.sx) * V_GIRO;
+        if (v || g) {
+            if (g) S.dir = (S.dir + g * dt + 360) % 360;
+            if (v) {
+                const d = destinazione(S.lat, S.lng, S.dir, v * dt);
+                S.lat = d.lat; S.lng = d.lng;
+            }
+            if (pronto) posiziona();
+        }
+        requestAnimationFrame(ciclo);
+    }
+    requestAnimationFrame(ciclo);
+
+    function tastoTenuto(id, chiave) {
+        const el = $(id);
+        const su = () => { tasti[chiave] = 0; el.classList.remove('premuto'); };
+        el.addEventListener('pointerdown', (e) => { e.preventDefault(); tasti[chiave] = 1; el.classList.add('premuto'); try { el.setPointerCapture(e.pointerId); } catch (x) { /* ignorato */ } });
+        el.addEventListener('pointerup', su);
+        el.addEventListener('pointercancel', su);
+        el.addEventListener('lostpointercapture', su);
+        el.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+    tastoTenuto('b-av', 'av'); tastoTenuto('b-ind', 'ind'); tastoTenuto('b-sx', 'sx'); tastoTenuto('b-dx', 'dx');
+
+    $('i-corri').addEventListener('click', () => { S.corri = !S.corri; $('i-corri').classList.toggle('attivo', S.corri); });
+    $('i-edifici').addEventListener('click', () => { S.edifici = !S.edifici; applicaEdifici(); });
+    $('i-sat').addEventListener('click', () => { S.sat = !S.sat; applicaSuolo(); });
+    $('btn-info').addEventListener('click', () => $('crediti').classList.toggle('aperto'));
+
+    // Tastiera
+    const MAPPA = { w: 'av', arrowup: 'av', s: 'ind', arrowdown: 'ind', a: 'sx', arrowleft: 'sx', d: 'dx', arrowright: 'dx' };
+    addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if (MAPPA[k]) { tasti[MAPPA[k]] = 1; e.preventDefault(); }
+        if (k === 'shift') { S.corri = true; $('i-corri').classList.add('attivo'); }
+    });
+    addEventListener('keyup', (e) => {
+        const k = e.key.toLowerCase();
+        if (MAPPA[k]) tasti[MAPPA[k]] = 0;
+        if (k === 'shift') { S.corri = false; $('i-corri').classList.remove('attivo'); }
+    });
+
+    // Trascinando sulla vista si gira la testa (destra/sinistra) e si guarda su o giù
+    let drag = null;
+    const area = $('map');
+    area.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; });
+    addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        drag = { x: e.clientX, y: e.clientY };
+        S.dir = (S.dir - dx * 0.25 + 360) % 360;
+        S.alza = Math.max(-30, Math.min(45, S.alza + dy * 0.15));
+        posiziona();
+    });
+    addEventListener('pointerup', () => { drag = null; });
+    addEventListener('pointercancel', () => { drag = null; });
+
+    // Riga di stato
+    setInterval(() => {
+        if (String($('stato').textContent).indexOf('Problema') === 0) return;
+        let testo = '';
+        try {
+            const l = idEdifici && map.getLayer(idEdifici);
+            if (l) {
+                const f = map.querySourceFeatures(l.source, l.sourceLayer ? { sourceLayer: l.sourceLayer } : {});
+                const visti = new Set(), senza = new Set();
+                f.forEach((x, k) => { const id = x.id != null ? x.id : (x.properties && x.properties.osm_id) != null ? x.properties.osm_id : 'f' + k; visti.add(id); if (!x.properties || x.properties.render_height == null) senza.add(id); });
+                testo = ' · edifici caricati: ' + visti.size + ' (senza altezza, stimati a 9 m: ' + senza.size + ')';
+            }
+        } catch (e) { /* ignorato */ }
+        $('stato').textContent = S.lat.toFixed(5) + ', ' + S.lng.toFixed(5) + ' · rotta ' + Math.round(S.dir) + '° · terreno ' + Math.round(quota) + ' m' + testo;
+    }, 700);
+
+    window.__proto = { S, map, posiziona };
+})();
+</script>
+</body>
+</html>
