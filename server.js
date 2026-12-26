@@ -9,6 +9,9 @@ const MAPS_API_KEY = process.env.MAPS_API_KEY || "AIzaSyDG_mSkkyeEt949GgRbnTWcLB
 app.use(express.json());
 app.use(express.static(path.join(__dirname)));
 
+// Prova: cache di una sola foto Mapillary (vedi cache-foto.js)
+require('./cache-foto')(app);
+
 // Endpoint per fornire la chiave al frontend in sicurezza
 app.get('/api/config', (req, res) => {
     // MAPILLARY_TOKEN è facoltativo: se non è impostato su Render, l'app chiede il token nella pagina.

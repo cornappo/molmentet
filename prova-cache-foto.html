@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prova cache di una foto Mapillary</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; max-width: 640px; margin-inline: auto; background: #f6f7f9; color: #1c2430; line-height: 1.45; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  p.sotto { margin: 0 0 14px; color: #566; font-size: .92rem; }
+  button { font: inherit; padding: 10px 16px; border: 0; border-radius: 8px; background: #1a73e8; color: #fff; cursor: pointer; }
+  button:disabled { background: #9ab; cursor: default; }
+  .passo { background: #fff; border: 1px solid #dde2e8; border-radius: 10px; padding: 12px; margin: 12px 0; }
+  .passo b.esito { display: inline-block; padding: 1px 8px; border-radius: 6px; color: #fff; font-size: .85rem; }
+  .HIT { background: #188038; } .MISS { background: #b06000; } .KO { background: #c5221f; }
+  img { max-width: 100%; border-radius: 8px; display: block; margin-top: 8px; }
+  pre { background: #eef1f5; padding: 8px; border-radius: 8px; overflow-x: auto; font-size: .8rem; }
+  .nota { font-size: .85rem; color: #566; }
+</style>
+</head>
+<body>
+<h1>Prova: una foto Mapillary nella cache</h1>
+<p class="sotto">Prende una foto vicino a Udine, la chiede due volte al nostro server e dice se la seconda volta era già salvata.</p>
+<button id="vai">Fai la prova</button>
+<div id="uscita"></div>
+<p class="nota" id="nota"></p>
+
+<script>
+/* Pagina di prova: non tocca l'app. Usa il token Mapillary già salvato su questo dispositivo
+   (o quello del server) per chiedere una foto, poi la passa a /api/mly-foto/<numero>. */
+const uscita = document.getElementById('uscita');
+const bottone = document.getElementById('vai');
+const nota = document.getElementById('nota');
+
+function riga(titolo, esito, testo, urlImg) {
+    const d = document.createElement('div');
+    d.className = 'passo';
+    const b = document.createElement('div');
+    const t = document.createElement('strong');
+    t.textContent = titolo + ' ';
+    b.appendChild(t);
+    if (esito) { const e = document.createElement('b'); e.className = 'esito ' + (esito === 'HIT' || esito === 'MISS' ? esito : 'KO'); e.textContent = esito; b.appendChild(e); }
+    d.appendChild(b);
+    if (testo) { const p = document.createElement('div'); p.textContent = testo; d.appendChild(p); }
+    if (urlImg) { const i = document.createElement('img'); i.src = urlImg; i.alt = 'Foto di prova'; d.appendChild(i); }
+    uscita.appendChild(d);
+}
+
+async function prendiToken() {
+    try { const t = localStorage.getItem('molmentet_mly_token'); if (t) return t; } catch (e) { /* ignorato */ }
+    try { const c = await fetch('/api/config').then((r) => r.json()); if (c && c.mapillaryToken) return c.mapillaryToken; } catch (e) { /* ignorato */ }
+    return null;
+}
+
+async function cercaFoto(token) {
+    const lat = 46.0711, lng = 13.2346, d = 0.002;
+    const bbox = [lng - d, lat - d, lng + d, lat + d].join(',');
+    const base = 'https://graph.mapillary.com/images?access_token=' + encodeURIComponent(token) + '&bbox=' + bbox + '&limit=1&fields=';
+    for (const campi of ['id,thumb_2048_url,captured_at,creator', 'id,thumb_2048_url,captured_at']) {
+        const r = await fetch(base + campi);
+        if (!r.ok) continue;
+        const j = await r.json();
+        const f = j && j.data && j.data[0];
+        if (f && f.thumb_2048_url) return f;
+    }
+    return null;
+}
+
+async function chiedi(id, extra) {
+    const r = await fetch('/api/mly-foto/' + id + (extra || ''));
+    const esito = r.headers.get('X-Cache');
+    if (!r.ok) {
+        let m = ''; try { m = (await r.json()).errore; } catch (e) { /* ignorato */ }
+        return { ok: false, stato: r.status, msg: m };
+    }
+    const blob = await r.blob();
+    return { ok: true, esito, autore: decodeURIComponent(r.headers.get('X-Foto-Autore') || ''), scade: r.headers.get('X-Foto-Scade'), url: URL.createObjectURL(blob) };
+}
+
+bottone.onclick = async () => {
+    bottone.disabled = true; uscita.textContent = ''; nota.textContent = '';
+    try {
+        const token = await prendiToken();
+        if (!token) { riga('Manca il token Mapillary', 'KO', 'Apri prima l\'app, scegli Mapillary e incolla il token, poi torna qui.'); return; }
+        const f = await cercaFoto(token);
+        if (!f) { riga('Nessuna foto trovata qui vicino', 'KO', 'Mapillary non ha dato foto, o il token non è valido.'); return; }
+        const autore = f.creator && (f.creator.username || f.creator.id) || '';
+        const data = f.captured_at ? new Date(f.captured_at).toISOString().slice(0, 10) : '';
+        riga('Foto scelta', null, 'Numero ' + f.id + (autore ? ' · autore ' + autore : ' · autore non indicato') + (data ? ' · ripresa il ' + data : ''));
+
+        const q = '?u=' + encodeURIComponent(f.thumb_2048_url) + '&autore=' + encodeURIComponent(autore) + '&data=' + encodeURIComponent(data);
+        const a = await chiedi(f.id, q);
+        if (!a.ok) { riga('Prima richiesta', 'KO', 'Errore ' + a.stato + ': ' + a.msg); return; }
+        riga('Prima richiesta', a.esito, a.esito === 'MISS' ? 'Non era salvata: l\'ha scaricata da Mapillary e salvata.' : 'Era già salvata da una prova precedente.', a.url);
+
+        const b = await chiedi(f.id, '');
+        if (!b.ok) { riga('Seconda richiesta', 'KO', 'Errore ' + b.stato + ': ' + b.msg); return; }
+        riga('Seconda richiesta', b.esito, b.esito === 'HIT' ? 'Servita dal nostro server, senza chiedere a Mapillary.' : 'Doveva essere già salvata: qualcosa non va.');
+
+        const s = await fetch('/api/mly-cache-stats').then((r) => r.json());
+        const p = document.createElement('div'); p.className = 'passo';
+        const pre = document.createElement('pre'); pre.textContent = JSON.stringify(s, null, 2);
+        const t = document.createElement('strong'); t.textContent = 'Contatori e foto salvate';
+        p.appendChild(t); p.appendChild(pre); uscita.appendChild(p);
+        nota.textContent = 'Foto © ' + (autore || 'autore non indicato') + ', Mapillary, licenza CC BY-SA. Su Render Free la cache si svuota a ogni riavvio del server.';
+    } catch (e) {
+        riga('Errore', 'KO', String(e && e.message || e));
+    } finally {
+        bottone.disabled = false;
+    }
+};
+</script>
+</body>
+</html>
