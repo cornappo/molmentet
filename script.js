@@ -212,12 +212,6 @@ function applicaVista() {
     aggiornaLayout();
 }
 
-function chiudiHint() {
-    const h = document.getElementById('hint-mobile');
-    if (h) h.classList.add('nascosto');
-    lsSet('molmentet_hint_v2', '1');
-}
-
 function impostaModoTappa(attivo) {
     modoTappa = attivo;
     if (btnTappa) {
@@ -280,18 +274,8 @@ function handleCredentialResponse(response) {
         userInfo.appendChild(nome);
         userInfo.appendChild(esci);
 
-        // Su telefono si parte con la mappa a vista (il pannello si apre con «Percorso»)
-        if (isMobile()) {
-            impostaSidebar(false);
-            if (!lsGet('molmentet_hint_v2')) {
-                const h = document.getElementById('hint-mobile');
-                if (h) h.classList.remove('nascosto');
-            } else {
-                chiudiHint();
-            }
-        } else {
-            impostaSidebar(true);
-        }
+        // Su telefono la foto è a tutto schermo (il pannello si apre con «Percorso»)
+        impostaSidebar(!isMobile());
         applicaVista();
 
         // Preferenze salvate su questo dispositivo: foto e percorso si scelgono separatamente
@@ -500,6 +484,7 @@ function initMap() {
     setupAutocomplete("destination-input", "check-dest");
     creaControlliPlayPausaUI();
     aggiornaUIFoto();
+    if (typeof window.comandiMappaPronta === 'function') window.comandiMappaPronta();
 
     // Si parte senza percorso: mappa e foto su Udine. Il percorso si sceglie quando serve.
     aggiornaStatoComandi();
@@ -508,7 +493,6 @@ function initMap() {
         vorreiMapillary = false;
         impostaFonteFoto('mapillary');   // senza token apre il campo per incollarlo
     }
-    suggerisciPercorso();
     log("Mappa e servizi inizializzati con successo.");
 }
 
@@ -986,7 +970,7 @@ async function mostraImmagineMapillary(img, heading) {
             accessToken: mlyToken,
             container: 'mly',
             imageId: img.id,
-            component: { cover: false }
+            component: { cover: false, direction: false }
         });
         mlyViewer.on('image', onImmagineMapillary);
         if (typeof window.comandiViewerPronto === 'function') window.comandiViewerPronto(mlyViewer);
@@ -1136,6 +1120,8 @@ async function passoMapillary(dir, opz) {
         if (m) salto = m.distanza;
     }
     if (!m) return null;
+    // Tratto senza foto: prima si scivola piano lungo la strada, poi arriva la foto nuova
+    if ((salto || m.distanza > 35) && typeof window.scivolaGap === 'function') await window.scivolaGap(c, m);
     await mostraImmagineMapillary(m, dir);
     mlySequenza = m.sequenza || null;
     nascondiMessaggioFoto();
@@ -1143,22 +1129,90 @@ async function passoMapillary(dir, opz) {
     return { marcia: rotta(c.lat, c.lng, m.lat, m.lng), salto: salto };
 }
 
-// Street View: si segue il collegamento più vicino alla direzione voluta.
-function passoGoogle(dir) {
-    const links = (panorama && panorama.getLinks && panorama.getLinks()) || [];
+// Street View: si aspetta che la foto nuova abbia caricato i suoi collegamenti prima del passo dopo,
+// altrimenti si lavora con i dati della foto vecchia (passo ripetuto, foto sprecata).
+function attendiCollegamenti(ms) {
+    return new Promise((ris) => {
+        let fatto = false, ascolto = null, timer = null;
+        const fine = () => {
+            if (fatto) return;
+            fatto = true;
+            clearTimeout(timer);
+            try { if (ascolto && ascolto.remove) ascolto.remove(); } catch (e) { /* ignorato */ }
+            ris();
+        };
+        try { ascolto = panorama.addListener('links_changed', fine); } catch (e) { /* si usa solo il tempo */ }
+        timer = setTimeout(fine, ms);
+    });
+}
+
+const googleStorico = [];   // ultime foto Street View viste: serve a non tornare indietro quando si cerca più avanti
+
+// Dove Street View non ha il collegamento davanti si prova con piccoli balzi in avanti (14, 28, 50 m)
+// e si prende la prima foto diversa, davvero nella direzione voluta.
+async function cercaPanoramaAvanti(dir) {
+    if (!(google.maps.StreetViewService && google.maps.geometry && google.maps.geometry.spherical.computeOffset)) return null;
+    const qui = (panorama.getPosition && panorama.getPosition()) || posizioneCorrente();
+    if (!qui) return null;
+    const idQui = panorama.getPano && panorama.getPano();
+    const servizio = new google.maps.StreetViewService();
+    const chiedi = (loc, raggio) => new Promise((ris) => {
+        let chiuso = false;
+        const t = setTimeout(() => { if (!chiuso) { chiuso = true; ris(null); } }, 3000);
+        try {
+            const opz = { location: loc, radius: raggio };
+            if (google.maps.StreetViewSource) opz.source = google.maps.StreetViewSource.OUTDOOR;
+            servizio.getPanorama(opz, (data, status) => {
+                if (chiuso) return;
+                chiuso = true;
+                clearTimeout(t);
+                ris(status === 'OK' && data && data.location ? data.location : null);
+            });
+        } catch (e) { chiuso = true; clearTimeout(t); ris(null); }
+    });
+    for (const [metri, raggio] of [[14, 10], [28, 16], [50, 26]]) {
+        const l = await chiedi(google.maps.geometry.spherical.computeOffset(qui, metri, dir), raggio);
+        if (!l || !l.pano || l.pano === idQui || googleStorico.includes(l.pano) || !l.latLng) continue;
+        const dist = google.maps.geometry.spherical.computeDistanceBetween(qui, l.latLng);
+        const verso = google.maps.geometry.spherical.computeHeading(qui, l.latLng);
+        if (dist < 5 || diffAngolo(verso, dir) > 60) continue;
+        return { pano: l.pano, heading: verso, dist: dist };
+    }
+    return null;
+}
+
+async function passoGoogle(dir) {
+    let links = (panorama && panorama.getLinks && panorama.getLinks()) || [];
+    if (!links.length) {                       // la foto è appena cambiata: si aspetta che arrivino i collegamenti
+        await attendiCollegamenti(1500);
+        links = (panorama && panorama.getLinks && panorama.getLinks()) || [];
+    }
     let scelto = null, scarto = Infinity;
     for (const l of links) {
         if (l.heading == null || !l.pano) continue;
         const d = diffAngolo(l.heading, dir);
         if (d < scarto) { scarto = d; scelto = l; }
     }
-    if (!scelto || scarto > 100) return null;
+    let pano = null, marcia = dir, salto = 0;
+    if (scelto && scarto <= 100) {
+        pano = scelto.pano;
+        marcia = scelto.heading;
+    } else {
+        const t = await cercaPanoramaAvanti(dir);
+        if (!t) return null;
+        pano = t.pano;
+        marcia = t.heading;
+        if (t.dist > 35) salto = t.dist;
+    }
     const r = consumaUso('panorami', { attesaMs: 0 });
     if (r === 'attesa') return { saltato: true };
     if (r === 'limite') { gestisciLimitePanorami(posizioneCorrente()); return { saltato: true }; }
+    const idPrima = panorama.getPano && panorama.getPano();
+    if (idPrima) { googleStorico.push(idPrima); if (googleStorico.length > 6) googleStorico.shift(); }
     mostraFotoGoogle();
-    panorama.setPano(scelto.pano);
-    return { marcia: scelto.heading };
+    panorama.setPano(pano);
+    await attendiCollegamenti(2500);
+    return { marcia: marcia, salto: salto };
 }
 
 // Se la foto tarda troppo non si resta bloccati: si riprova.
@@ -1187,12 +1241,12 @@ async function passoLibero(verso, opz) {
         }
         const prova = (d, salta) => fotoVisibile === 'mapillary'
             ? conTempo(passoMapillary(d, { salta: salta }), 9000)
-            : Promise.resolve(passoGoogle(d));
+            : conTempo(passoGoogle(d), 9000);
         let esito = await prova(dir, false);
         if (!esito && opz.assistito && ultimaMarcia != null) {
             const lungoStrada = verso < 0 ? (ultimaMarcia + 180) % 360 : ultimaMarcia;
             if (diffAngolo(lungoStrada, dir) > 25) esito = await prova(lungoStrada, false);
-            if (!esito) esito = await prova(lungoStrada, true);
+            if (!esito && fotoVisibile === 'mapillary') esito = await prova(lungoStrada, true);
         }
         if (esito && esito.saltato) return 'attesa';
         if (esito) {
@@ -1218,6 +1272,7 @@ function avviaCamminata() {
     let primo = true;
     playInterval = setInterval(async () => {
         if (!isPlaying || passoInCorso) return;
+        if (passoAutoFinito()) return;
         const ris = await passoLibero(1, primo ? {} : { dir: ultimaMarcia, silenzioso: true });
         primo = false;
         if (ris === false && isPlaying) {
@@ -1282,18 +1337,6 @@ function aggiornaStatoComandi() {
 }
 
 // Suggerimento discreto all'avvio: nessun blocco, solo un'indicazione e il tasto «Percorso» che pulsa piano.
-function suggerisciPercorso() {
-    if (currentRoutePath.length > 0) return;
-    const btn = document.getElementById('mb-percorso');
-    if (btn) btn.classList.add('suggerisci');
-    setTimeout(() => {
-        if (currentRoutePath.length > 0) return;
-        mostraMessaggio(isMobile()
-            ? 'Usa le frecce per andare avanti, tocca la mappa per cambiare posto, oppure «Percorso» per scegliere partenza e arrivo.'
-            : 'Usa le frecce per andare avanti, clicca la mappa per cambiare posto, oppure scegli partenza e arrivo a sinistra.', 8000);
-    }, 1200);
-}
-
 function aggiornaBottoniPlay() {
     document.querySelectorAll('.btn-play').forEach(b => {
         if (b.classList.contains('mb-btn')) {
@@ -1399,10 +1442,26 @@ function aggiornaIndicePercorsoPiuVicino(targetPos) {
     }
 }
 
+// La riproduzione automatica si ferma da sola dopo un certo numero di passi: con Google ogni foto
+// conta nel limite giornaliero, e così non si consuma niente se ci si dimentica di fermarla.
+const MAX_PASSI_AUTO = { google: 40, mapillary: 400 };
+let passiAuto = 0;
+function passoAutoFinito() {
+    passiAuto++;
+    const max = MAX_PASSI_AUTO[fotoVisibile === 'google' ? 'google' : 'mapillary'];
+    if (passiAuto <= max) return false;
+    fermaRiproduzione();
+    mostraMessaggio('Riproduzione in pausa: tocca Play per continuare.', 5000);
+    return true;
+}
+// Con la pagina in secondo piano non si va avanti
+document.addEventListener('visibilitychange', () => { if (document.hidden && isPlaying) fermaRiproduzione(); });
+
 function togglePlayRoute() {
     if (isPlaying) {
         fermaRiproduzione();
     } else {
+        passiAuto = 0;
         if (currentRoutePath.length === 0) {
             avviaCamminata();
             return;
@@ -1410,6 +1469,7 @@ function togglePlayRoute() {
         isPlaying = true;
         aggiornaBottoniPlay();
         playInterval = setInterval(() => {
+            if (passoAutoFinito()) return;
             if (currentPathIndex < currentRoutePath.length) {
                 isUpdatingFromMap = true;
                 setFotoPos(currentRoutePath[currentPathIndex], { forza: true });
