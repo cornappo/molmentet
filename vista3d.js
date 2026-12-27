@@ -1,9 +1,10 @@
 /* =====================================================================
-   VISTA 3D RICOSTRUITA: terza scelta accanto a Google e Mapillary.
+   VISTA 3D RICOSTRUITA: prende il posto delle foto dove Mapillary non ne ha (non è una scelta a parte).
    Non è una foto: terreno e edifici sono ricostruiti, così si può "andare" anche dove le foto mancano.
 
    - Terreno: tessere Mapterhorn (Copernicus 30 m ovunque; in Italia il modello INGV a 10 m e,
      dove la regione ce l'ha, uno più preciso). Edifici e strade: OpenStreetMap tramite OpenFreeMap.
+   - Colori: foto aerea Sentinel-2 (EOX) stesa sul terreno. È a 10 m per pixel: da vicino è sfocata.
    - La navigazione segue la mappa: con un percorso si va lungo il percorso (avanti e indietro);
      senza percorso si va dritti nella direzione in cui si guarda.
    - MapLibre si carica solo quando si sceglie «3D»: chi non lo usa non scarica niente.
@@ -18,6 +19,11 @@
     const urlDem = () => window.VISTA3D_DEM || 'https://tiles.mapterhorn.com/tilejson.json';
     const CREDITI_DEM = '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">© Mapterhorn</a>'
         + ' · Copernicus WorldDEM-30 © DLR e.V. e © Airbus Defence and Space GmbH · INGV TINITALY';
+    // Foto aerea stesa sul terreno. EOX la dà solo per uso NON commerciale: prima di vendere l'app va sostituita.
+    // window.VISTA3D_SAT = false la spegne; con un indirizzo diverso si cambia fonte (anche nei test).
+    const SAT_URL = 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg';
+    const CREDITI_SAT = 'Sentinel-2 cloudless © <a href="https://s2maps.eu" target="_blank" rel="noopener">EOX IT Services GmbH</a>'
+        + ' (contiene dati Copernicus Sentinel 2020), solo uso non commerciale';
     const ALTEZZA_OCCHI = 1.7;      // metri sopra il terreno
     const DISTANZA_MIRA = 120;      // metri davanti a cui guarda la camera
     const R = 6371000;
@@ -166,6 +172,24 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         });
     }
 
+    // Foto aerea sul terreno. I colori piatti della mappa (prati, boschi, acqua) la coprirebbero: si nascondono
+    // solo quando la foto aerea è arrivata davvero, così se non arriva si vede comunque qualcosa.
+    let coloriPiattiNascosti = false;
+    function aggiungiFotoAerea() {
+        const url = window.VISTA3D_SAT === false ? null : (window.VISTA3D_SAT || SAT_URL);
+        if (!url || mappa.getSource('sat')) return;
+        mappa.addSource('sat', { type: 'raster', tileSize: 256, maxzoom: 14, tiles: [url], attribution: CREDITI_SAT });
+        const primo = mappa.getStyle().layers.find((l) => l.type !== 'background' && l.type !== 'fill');
+        mappa.addLayer({ id: 'suolo-sat', type: 'raster', source: 'sat', paint: { 'raster-fade-duration': 0 } }, primo && primo.id);
+    }
+    function nascondiColoriPiatti() {
+        if (coloriPiattiNascosti || !mappa.getSource('sat')) return;
+        coloriPiattiNascosti = true;
+        for (const l of mappa.getStyle().layers) {
+            if (l.type === 'fill') mappa.setLayoutProperty(l.id, 'visibility', 'none');
+        }
+    }
+
     // I crediti stanno chiusi dietro la «i» (la mappa non si trascina, quindi da soli non si chiuderebbero mai).
     // MapLibre li apre quando arrivano le fonti: si chiudono una volta sola, poi decide chi li tocca.
     let creditiSistemati = false;
@@ -195,6 +219,7 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
             // Senza questo la camera si abbassa fino al terreno del punto che guarda e finisce sotto il suolo
             try { mappa.setCenterClampedToGround(false); } catch (e) { console.warn('altezza camera', e); }
             try { aggiungiEdifici(); } catch (e) { console.warn('edifici 3D', e); }
+            try { aggiungiFotoAerea(); } catch (e) { console.warn('foto aerea 3D', e); }
             try {
                 mappa.setSky({
                     'sky-color': '#8fc1ee', 'horizon-color': '#eaf2f8', 'fog-color': '#eaf2f8',
@@ -210,6 +235,8 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         let rinvio = null;
         mappa.on('sourcedata', (e) => {
             chiudiCrediti();
+            // 'e.tile' c'è solo quando una tessera della foto aerea è arrivata davvero
+            if (e.sourceId === 'sat' && e.tile) { try { nascondiColoriPiatti(); } catch (x) { /* ignorato */ } }
             if (e.sourceId === 'dem-mh' && e.isSourceLoaded) {
                 clearTimeout(rinvio);
                 rinvio = setTimeout(avvia, 150);
@@ -380,7 +407,22 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         }
     }
 
+    // Il 3D può partire? Serve WebGL e che MapLibre si carichi. Chi vuole passare al 3D lo chiede prima:
+    // se risponde di no, l'app resta com'è e non si ritrova senza vista.
+    let webglSi = null;
+    function prepara() {
+        if (webglSi === null) {
+            try {
+                const c = document.createElement('canvas');
+                webglSi = !!(c.getContext('webgl2') || c.getContext('webgl'));
+            } catch (e) { webglSi = false; }
+        }
+        if (!webglSi) return Promise.reject(new Error('WebGL non disponibile'));
+        return carica();
+    }
+
     window.vista3d = {
+        prepara: prepara,
         attiva: attivaVista,
         vaiA: vaiA,
         muoviSuPercorso: muoviSuPercorso,

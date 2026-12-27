@@ -91,9 +91,8 @@
                     <div class="seg">
                         <button id="seg-google" class="seg-btn attivo" onclick="impostaFonteFoto('google')">Google</button>
                         <button id="seg-mly" class="seg-btn" onclick="impostaFonteFoto('mapillary')">Mapillary</button>
-                        <button id="seg-3d" class="seg-btn" onclick="impostaFonteFoto('3d')" title="Vista ricostruita: terreno ed edifici in 3D, anche dove non ci sono foto">3D</button>
                     </div>
-                    <label class="chk"><input type="checkbox" id="chk-fallback" checked onchange="impostaFallback(this.checked)"> Se Mapillary non ha foto, usa Google</label>
+                    <label class="chk"><input type="checkbox" id="chk-fallback" onchange="impostaFallback(this.checked)"> Se Mapillary non ha foto, usa Google invece del 3D</label>
                     <div id="mly-token-box" style="display:none;">
                         <input type="text" id="mly-token" placeholder="Incolla qui il token Mapillary" autocomplete="off" autocapitalize="off" spellcheck="false">
                         <button class="secondary-btn" onclick="salvaTokenMapillary()">Salva</button>
