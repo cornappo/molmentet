@@ -173,7 +173,7 @@
         const dt = ultimoGiroT ? Math.min(0.15, (ora - ultimoGiroT) / 1000) : 0.06;
         ultimoGiroT = ora;
         if (fotoVisibile === '3d' && window.vista3d) {
-            window.vista3d.ruota(t * 95 * dt, inModoPercorso3D() ? currentRoutePath : null);
+            window.vista3d.ruota(t * 95 * dt, percorsoGuida3D());
             return;
         }
         if (fotoVisibile === 'google' && panorama && panorama.getPov) {
@@ -205,14 +205,14 @@
             avviso(lato > 0 ? 'Qui non c\'è una svolta a destra.' : 'Qui non c\'è una svolta a sinistra.');
             return;
         }
-        await passoAFoto(scelti[0].b);
+        await passoAFreccia(scelti[0].b);
     }
 
     async function mezzoGiro() {
         if (!pronto()) return;
         if (isPlaying) fermaRiproduzione();
         if (fotoVisibile === '3d' && window.vista3d) {
-            window.vista3d.mezzoGiro(inModoPercorso3D() ? currentRoutePath : null);
+            window.vista3d.mezzoGiro(percorsoGuida3D());
             return;
         }
         if (fotoVisibile === 'google' && panorama && panorama.getPov) {
@@ -265,7 +265,7 @@
         const r = muovi3D(metri);
         if (!r) return;
         if (r.fine) {
-            avviso(r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.');
+            avviso(r.strada ? 'La strada finisce qui.' : (r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.'));
             vel *= 0.4;
         }
         resto3D += Math.abs(metri);
@@ -343,6 +343,12 @@
         window.animaAvanzamento(verso);
     }
 
+    // Una freccia delle strade (OpenStreetMap) porta lungo quella strada; una delle foto, alla foto
+    async function passoAFreccia(b) {
+        if (b && b.osm) { await window.passoFreccia(b.osm); return; }
+        await passoAFoto(b);
+    }
+
     async function passoAFoto(b) {
         if (passoInCorso || !b) return;
         passoInCorso = true;
@@ -371,28 +377,67 @@
         return !!a && (a.classList.contains('con-joy') || a.classList.contains('con-tilt'));
     }
 
+    // Le frecce nascono dalle strade possibili di OpenStreetMap vicino al pallino, come se Mapillary non esistesse.
+    // Solo se le strade non ci sono (non si scaricano, o il punto è lontano da ogni strada) si usano le foto vicine.
+    let firmaBivi = '';
     async function aggiornaBivi() {
         const mio = ++seqBivi;
-        if (fotoVisibile !== 'mapillary' || !mlyImgCorr || !mlyViewer) {
-            biviCorrenti = []; listaQui = [];
+        if (fotoVisibile !== 'mapillary' && fotoVisibile !== '3d') {
+            biviCorrenti = []; listaQui = []; firmaBivi = '';
             disegnaBivi();
             aggiornaAnnoUI();
             return;
         }
-        const c = mlyImgCorr;
-        let lista;
-        try {
-            lista = await elencoMapillary(c.lat, c.lng, 0.0008, 120);
-        } catch (e) {
-            return;
+        // 1. le strade
+        let strade = null;
+        const pos = posizioneCorrente();
+        if (pos && typeof window.stradeQui === 'function') {
+            try {
+                const q = await window.stradeQui(pos);
+                if (q) strade = window.stradeOSM.direzioni(q.g, q.snap);
+            } catch (e) { strade = null; }
         }
         if (mio !== seqBivi) return;
-        try {
-            const p = await direzioneSguardo();
-            if (p != null) bearingVista = p;
-        } catch (e) { /* ignorato */ }
-        if (mio !== seqBivi) return;
-        listaQui = lista;
+        // 2. le foto vicine: servono per gli anni (e per le frecce, se le strade non ci sono)
+        const c = mlyImgCorr;
+        let lista = null;
+        if (fotoVisibile === 'mapillary' && c && mlyViewer) {
+            try {
+                lista = await elencoMapillary(c.lat, c.lng, 0.0008, 120);
+            } catch (e) {
+                lista = null;
+            }
+            if (mio !== seqBivi) return;
+        }
+        if (fotoVisibile === 'mapillary') {
+            try {
+                const p = await direzioneSguardo();
+                if (p != null) bearingVista = p;
+            } catch (e) { /* ignorato */ }
+            if (mio !== seqBivi) return;
+        }
+        listaQui = lista || [];
+        if (strade && strade.length) {
+            const firma = strade.map((d) => d.tipo + Math.round(d.dir / 5)).join(',');
+            if (firma === firmaBivi && biviCorrenti.length === strade.length) {
+                for (let i = 0; i < strade.length; i++) { biviCorrenti[i].osm = strade[i]; biviCorrenti[i].dir = strade[i].dir; }
+                richiediPosiziona();
+                aggiornaAnnoUI();
+                return;
+            }
+            firmaBivi = firma;
+            biviCorrenti = strade.map((d) => ({ osm: d, dir: d.dir, p: d.p }));
+            disegnaBivi();
+            aggiornaAnnoUI();
+            return;
+        }
+        firmaBivi = '';
+        if (!lista || !c) {
+            biviCorrenti = [];
+            disegnaBivi();
+            aggiornaAnnoUI();
+            return;
+        }
         const candidati = [];
         for (const f of lista) {
             if (f.id === c.id) continue;
@@ -428,7 +473,7 @@
             sv.className = 'sv';
             sv.innerHTML = CHEVRON;
             bt.appendChild(sv);
-            bt.addEventListener('click', (e) => { e.stopPropagation(); passoAFoto(b); });
+            bt.addEventListener('click', (e) => { e.stopPropagation(); passoAFreccia(b); });
             b.el = bt; b.sv = sv;
             box.appendChild(bt);
         }
@@ -463,7 +508,11 @@
 
     // La vista 3D dice dove guarda: la freccia al centro della mappa si gira di conseguenza
     document.addEventListener('vista3d-direzione', (e) => {
-        if (fotoVisibile === '3d') aggiornaFreccia(e.detail);
+        if (fotoVisibile === '3d') {
+            aggiornaFreccia(e.detail);
+            bearingVista = e.detail;
+            richiediPosiziona();
+        }
     });
 
     window.comandiViewerPronto = function (v) {
@@ -478,9 +527,9 @@
 
     window.comandiFotoCambiata = function () {
         clearTimeout(timerBivi);
-        if (fotoVisibile !== 'mapillary') {
+        if (fotoVisibile !== 'mapillary' && fotoVisibile !== '3d') {
             seqBivi++;
-            biviCorrenti = []; listaQui = [];
+            biviCorrenti = []; listaQui = []; firmaBivi = '';
             disegnaBivi();
             aggiornaAnnoUI();
             chiudiSheet();
@@ -488,6 +537,15 @@
         }
         aggiornaAnnoUI();
         timerBivi = setTimeout(aggiornaBivi, 120);
+    };
+
+    // Il pallino si è mosso (passo, clic, trascinamento, 3D): le frecce delle strade si rifanno da qui.
+    // Mentre si cammina nel 3D il pallino cambia di continuo: al massimo un conto ogni 350 ms.
+    let timerPos = null;
+    window.comandiPosizioneCambiata = function () {
+        if (fotoVisibile !== 'mapillary' && fotoVisibile !== '3d') return;
+        if (timerPos) return;
+        timerPos = setTimeout(() => { timerPos = null; aggiornaBivi(); }, 350);
     };
 
     /* ---------------- Anno delle foto: «viaggia nel tempo» ---------------- */

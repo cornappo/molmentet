@@ -656,7 +656,7 @@ html, body {
     pointer-events: none;
     overflow: hidden;
 }
-#foto-area.mostra-mly .bivi-foto { display: block; }
+#foto-area.mostra-mly .bivi-foto, #foto-area.mostra-3d .bivi-foto { display: block; }
 /* Frecce appoggiate a terra, come in Street View: chevron bianchi che si toccano per andare lì */
 .bivio {
     position: absolute;
