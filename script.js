@@ -18,10 +18,11 @@ let mlyToken = null;
 let mlyTokenDalServer = false;
 
 // Fonte delle foto: 'google' oppure 'mapillary' (scelta salvata su questo dispositivo)
-let fonteFoto = 'google';        // 'google' | 'mapillary' | '3d' (la vista 3D non si salva: all'avvio si parte sempre dalle foto)
+let fonteFoto = 'google';        // 'google' | 'mapillary' | '3d' (il 3D non si sceglie e non si salva: prende il posto delle foto che mancano)
 let fotoVisibile = 'google';     // cosa si vede in questo momento
-let fontePrima3D = 'google';     // la fonte di foto da cui si è passati al 3D (ci si torna toccando il bollino)
-let fallbackGoogle = true;       // se Mapillary non ha foto, usa Google
+let fontePrima3D = 'google';     // la fonte di foto da cui si è passati al 3D (ci si torna da soli quando le foto ci sono di nuovo)
+let sostituto3D = false;         // il 3D è in vista perché Mapillary qui non ha foto
+let fallbackGoogle = false;      // se Mapillary non ha foto, usa Google invece del 3D (di base no: Google costa)
 let tokenBoxAperto = false;
 let vorreiMapillary = false;     // scelto all'inizio ma il token non c'era ancora
 
@@ -282,7 +283,7 @@ function handleCredentialResponse(response) {
         // Preferenze salvate su questo dispositivo: foto e percorso si scelgono separatamente
         fonteFoto = lsGet('molmentet_fonte') === 'mapillary' ? 'mapillary' : 'google';
         motorePercorso = lsGet('molmentet_percorso') === 'osm' ? 'osm' : 'google';
-        fallbackGoogle = lsGet('molmentet_fallback') !== '0';
+        fallbackGoogle = lsGet('molmentet_fallback') === '1';   // di base il posto delle foto che mancano lo prende il 3D
         document.getElementById('chk-fallback').checked = fallbackGoogle;
         aggiornaUso();
 
@@ -625,7 +626,7 @@ function mostraFoto3D() {
 function aggiornaChip() {
     const t = document.getElementById('foto-chip-txt');
     if (!t) return;
-    if (fonteFoto === '3d') t.textContent = '3D ricostruito';
+    if (fonteFoto === '3d') t.textContent = sostituto3D ? '3D (qui Mapillary non ha foto)' : '3D ricostruito';
     else if (fonteFoto === 'google') t.textContent = 'Google Street View';
     else if (fotoVisibile === 'mapillary') t.textContent = 'Mapillary';
     else t.textContent = 'Google (qui Mapillary non ha foto)';
@@ -634,15 +635,15 @@ function aggiornaChip() {
 function aggiornaUIFoto() {
     const sg = document.getElementById('seg-google');
     const sm = document.getElementById('seg-mly');
-    const s3 = document.getElementById('seg-3d');
-    if (sg) sg.classList.toggle('attivo', fonteFoto === 'google');
-    if (sm) sm.classList.toggle('attivo', fonteFoto === 'mapillary');
-    if (s3) s3.classList.toggle('attivo', fonteFoto === '3d');
+    // Quando il 3D prende il posto delle foto, la fonte scelta resta quella di prima
+    const scelta = fonteFoto === '3d' ? fontePrima3D : fonteFoto;
+    if (sg) sg.classList.toggle('attivo', scelta === 'google');
+    if (sm) sm.classList.toggle('attivo', scelta === 'mapillary');
     const box = document.getElementById('mly-token-box');
     if (box) box.style.display = (!mlyTokenDalServer && (tokenBoxAperto || (fonteFoto === 'mapillary' && !mlyToken))) ? 'flex' : 'none';
     const nota = document.getElementById('foto-nota');
     if (nota) {
-        if (fonteFoto === '3d') nota.textContent = '3D ricostruito, non sono foto: terreno © Mapterhorn (Copernicus 30 m, in Italia INGV 10 m), edifici © collaboratori OpenStreetMap. Gratis, nessun costo Google.';
+        if (fonteFoto === '3d') nota.textContent = '3D ricostruito al posto delle foto che qui mancano, non sono foto: terreno © Mapterhorn (Copernicus 30 m, in Italia INGV 10 m), edifici © collaboratori OpenStreetMap, colori Sentinel-2 © EOX (solo uso non commerciale). Gratis, nessun costo Google.';
         else if (fonteFoto === 'mapillary') nota.textContent = 'Foto © Mapillary, licenza CC BY-SA. Gratis, nessun costo Google.';
         else if (mlyToken) nota.textContent = 'Le foto Google contano nel limite giornaliero. Mapillary è gratis.';
         else nota.textContent = 'Per usare Mapillary serve il token gratuito (vedi sotto dopo aver toccato «Mapillary»).';
@@ -715,6 +716,7 @@ function impostaFonteFoto(f, opz) {
     if (f === fonteFoto && !opz.forza) return;
     const era3D = fonteFoto === '3d';
     if (f === '3d' && !era3D) fontePrima3D = fonteFoto;
+    if (f !== '3d') sostituto3D = false;      // chi sceglie le foto a mano ha deciso lui
     fonteFoto = f;
     // La vista 3D non si ricorda per la prossima volta: all'avvio si riparte dalle foto
     if (f !== '3d') lsSet('molmentet_fonte', f);
@@ -750,13 +752,19 @@ function impostaFonteFoto(f, opz) {
     }
 }
 
-// Il bollino sulla foto cambia fonte: dal 3D si torna alle foto di prima
+// Il bollino sulla foto cambia fonte. Con il 3D al posto delle foto che mancano non c'è niente da cambiare:
+// si torna alle foto da soli appena ci sono.
 function cambiaFonteFoto() {
-    if (fonteFoto === '3d') impostaFonteFoto(fontePrima3D === 'mapillary' ? 'mapillary' : 'google');
-    else impostaFonteFoto(fonteFoto === 'google' ? 'mapillary' : 'google');
+    if (fonteFoto === '3d') {
+        if (sostituto3D) { mostraMessaggio('Qui Mapillary non ha foto: torno alle foto da solo appena ce ne sono.', 4000); return; }
+        impostaFonteFoto(fontePrima3D === 'mapillary' ? 'mapillary' : 'google');
+    } else {
+        impostaFonteFoto(fonteFoto === 'google' ? 'mapillary' : 'google');
+    }
 }
 
 /* ===== Vista 3D ricostruita (vista3d.js): terreno ed edifici, non foto ===== */
+// Si vede solo dove Mapillary non ha foto: l'app ci passa da sola e torna alle foto appena ci sono di nuovo.
 // La navigazione segue la mappa: con un percorso si va lungo il percorso, senza si va dritti dove si guarda.
 const METRI_PER_PASSO_3D = 10;     // la pausa conta un «passo» ogni 10 metri
 let ultimoCentro3D = 0;
@@ -836,6 +844,7 @@ function sincronizza3D(r, opz) {
         ultimoCentro3D = ora;
         map.setCenter(pos);
     }
+    if (sostituto3D) sondaFoto3D(r.lat, r.lng);
 }
 
 // Riproduzione automatica nel 3D: si va da soli a velocità di base, con la stessa pausa a distanza
@@ -861,6 +870,71 @@ function avviaPlay3D() {
             mostraMessaggio(r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.', 4000);
         }
     }, 100);
+}
+
+/* --- Il 3D al posto delle foto che mancano --- */
+// Entra: Mapillary non ha foto qui (nemmeno lontane). Esce: una foto a meno di 60 m, ricontrollata ogni 20 m circa.
+// Si entra a 150 m e si esce a 60 m: così ai confini non si va avanti e indietro.
+const SONDA_3D_METRI = 20;
+const SONDA_3D_MS = 1500;
+let ultimaSonda3D = { t: 0, lat: null, lng: null };
+let sondaInCorso3D = false;
+
+// Il 3D può partire (WebGL e MapLibre ci sono)? Se no, l'app resta com'è.
+async function vista3dPuoPartire() {
+    if (!window.vista3d || !window.vista3d.prepara) return false;
+    try { await window.vista3d.prepara(); return true; } catch (e) { return false; }
+}
+
+function avviaSostituto3D(latLng) {
+    const eraPlay = isPlaying;
+    fontePrima3D = fonteFoto === '3d' ? fontePrima3D : fonteFoto;
+    sostituto3D = true;
+    fonteFoto = '3d';          // la fonte scelta (nelle impostazioni) non cambia: è solo quella in vista
+    ultimaSonda3D = { t: Date.now(), lat: latLng.lat(), lng: latLng.lng() };
+    fermaRiproduzione();
+    aggiornaUIFoto();
+    mostraMessaggio('Qui Mapillary non ha foto: passo al 3D ricostruito.', 4500);
+    entra3D(latLng).then(() => {
+        // Se si stava riproducendo il percorso, si continua da soli nel 3D (il conto delle pause non riparte)
+        if (eraPlay && fonteFoto === '3d' && !isPlaying) avviaPlay3D();
+    });
+}
+
+function tornaAlleFoto(latLng) {
+    const eraPlay = isPlaying;
+    sostituto3D = false;
+    fermaRiproduzione();
+    if (window.vista3d) window.vista3d.attiva(false);
+    fonteFoto = fontePrima3D === 'google' ? 'google' : 'mapillary';
+    aggiornaUIFoto();
+    mostraMessaggio('Ci sono di nuovo foto Mapillary: torno alle foto.', 3500);
+    if (fonteFoto !== 'mapillary') return;
+    eseguiMapillaryVaA(latLng).then(() => {
+        if (eraPlay && fonteFoto === 'mapillary' && !isPlaying) {
+            const tenuti = passiAuto;
+            togglePlayRoute();
+            passiAuto = tenuti;
+        }
+    });
+}
+
+// Nel 3D, camminando: ogni tanto si guarda se Mapillary ha di nuovo foto qui
+async function sondaFoto3D(lat, lng) {
+    if (!sostituto3D || fonteFoto !== '3d' || sondaInCorso3D || !mlyToken || !window.vista3d) return;
+    const ora = Date.now();
+    const u = ultimaSonda3D;
+    if (u.lat != null && (ora - u.t < SONDA_3D_MS || window.vista3d._pure.distM(u, { lat: lat, lng: lng }) < SONDA_3D_METRI)) return;
+    ultimaSonda3D = { t: ora, lat: lat, lng: lng };
+    sondaInCorso3D = true;
+    try {
+        const pos = new google.maps.LatLng(lat, lng);
+        const img = await cercaImmagineMapillary(lat, lng, direzioneRottaIn(pos));
+        if (img && !img.lontana && sostituto3D && fonteFoto === '3d') tornaAlleFoto(pos);
+    } catch (e) {
+        /* Mapillary non risponde: si resta nel 3D */
+    }
+    sondaInCorso3D = false;
 }
 
 function impostaFallback(valore) {
@@ -1143,6 +1217,14 @@ async function eseguiMapillaryVaA(latLng) {
             mostraFotoGoogle();
             mostraMessaggioFoto(motivo + ' Mostro Google.');
             panorama.setPosition(latLng);
+            return;
+        }
+    }
+    // Nessuna foto (non un errore): il 3D ricostruito prende il posto delle foto, finché non ritornano
+    if (!errore && await vista3dPuoPartire()) {
+        if (mio !== mlySeq) return;              // nel frattempo la richiesta è cambiata
+        if (fonteFoto === 'mapillary') {
+            avviaSostituto3D(latLng);
             return;
         }
     }
