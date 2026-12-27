@@ -35,6 +35,13 @@
     }
 
     /* ---------------- Dal risultato di Overpass al grafo ---------------- */
+    // I «footway» senza nome (passaggi tra i palazzi, linee che attraversano le piazze, vialetti): in centro sono centinaia,
+    // si incrociano in tutte le direzioni e fanno fare zig-zag e dietrofront. Si ignorano; dove non resta nessuna strada
+    // l'app usa le foto, come sempre. Restano strade con nome, piste ciclabili, sentieri (path) e sterrate (track).
+    function daIgnorare(tags) {
+        return !!tags && tags.highway === 'footway' && !tags.name;
+    }
+
     // json: { elements: [ { type: 'way', id, nodes: [...], geometry: [{lat, lon}], tags } ] }
     function costruisciGrafo(json) {
         const nodi = new Map();       // id -> { id, lat, lng, archi: [indice] }
@@ -43,6 +50,7 @@
         const elementi = (json && json.elements) || [];
         for (const el of elementi) {
             if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+            if (daIgnorare(el.tags)) continue;
             const idNodi = el.nodes && el.nodes.length === el.geometry.length ? el.nodes : null;
             const w = vie.length;
             vie.push({ id: el.id, nome: (el.tags && el.tags.name) || '', tipo: (el.tags && el.tags.highway) || '' });
