@@ -122,6 +122,7 @@
     const S = { lat: null, lng: null, base: 0, fuori: 0, alza: 2 };   // direzione = base + fuori (sguardo girato)
     const V = { lat: null, lng: null, dir: 0, alza: 2 };
     let fuoriTenutoFinoA = 0;       // lo sguardo girato torna al centro solo dopo questo istante
+    let sguardoLibero = false;      // sguardo girato a mano (giraSguardo): resta dove lo si lascia, come in Street View
     let lentoFinoA = 0;             // mezzo giro: rotazione più lenta
     let percorso = null;            // { path, i, f }: dove siamo sul percorso, se lo stiamo seguendo
 let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 = verso l'inizio (dopo un mezzo giro)
@@ -290,7 +291,7 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         ultimoT = t;
         const ora = performance.now();
         // Lo sguardo girato (con lo sterzo) torna piano al centro, ma solo se si sta guidando lungo un percorso
-        if (percorso && S.fuori !== 0 && ora > fuoriTenutoFinoA) {
+        if (percorso && S.fuori !== 0 && !sguardoLibero && ora > fuoriTenutoFinoA) {
             S.fuori *= Math.exp(-dt / 2.5);
             if (Math.abs(S.fuori) < 0.3) S.fuori = 0;
         }
@@ -309,7 +310,7 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
             ultimaDirInviata = V.dir;
             document.dispatchEvent(new CustomEvent('vista3d-direzione', { detail: ((V.dir % 360) + 360) % 360 }));
         }
-        const fermo = distM(V, S) < 0.02 && Math.abs(diffAng(dirS(), V.dir)) < 0.05 && Math.abs(S.alza - V.alza) < 0.05 && !(percorso && S.fuori !== 0);
+        const fermo = distM(V, S) < 0.02 && Math.abs(diffAng(dirS(), V.dir)) < 0.05 && Math.abs(S.alza - V.alza) < 0.05 && !(percorso && S.fuori !== 0 && !sguardoLibero);
         if (fermo) {
             V.lat = S.lat; V.lng = S.lng; V.dir += diffAng(dirS(), V.dir); V.alza = S.alza;
             posiziona();
@@ -327,7 +328,13 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         opz = opz || {};
         const primo = S.lat == null;
         S.lat = lat; S.lng = lng;
-        if (typeof dir === 'number') { S.base = dir; S.fuori = 0; senso = 1; if (primo) V.dir = dir; }
+        if (typeof dir === 'number') {
+            // opz.tieniSguardo: la direzione verso cui si guarda non cambia (si cambia solo la strada su cui si sta)
+            const guardato = S.base + S.fuori;
+            S.base = dir; senso = 1;
+            S.fuori = opz.tieniSguardo && !primo ? diffAng(guardato, dir) : 0;
+            if (primo) V.dir = dir;
+        }
         percorso = null;                                  // posizione decisa da fuori: si ricalcola sul percorso
         if (primo || opz.subito) { V.lat = lat; V.lng = lng; if (typeof dir === 'number') V.dir = dir; }
         if (!pronta && !mappa) apri();
@@ -373,6 +380,23 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         if (path) assicuraPercorso(path);
         if (percorso) { S.fuori = Math.max(-150, Math.min(150, S.fuori + gradi)); fuoriTenutoFinoA = performance.now() + 1200; }
         else S.base += gradi;
+        avvia();
+    }
+
+    // Come in Street View: gira lo sguardo di 'gradi' (+ destra) senza limiti, e lo sguardo resta dove lo si lascia
+    // (non torna da solo sul percorso). Con un percorso si gira rispetto al percorso.
+    function giraSguardo(gradi, path) {
+        if (path) assicuraPercorso(path);
+        if (percorso) {
+            S.fuori = diffAng(S.fuori + gradi, 0);
+            sguardoLibero = true;
+        } else S.base += gradi;
+        avvia();
+    }
+    // Se on = false, lo sguardo girato a mano torna piano sul percorso (come fa con ruota())
+    function sguardoALibera(on) {
+        sguardoLibero = !!on;
+        fuoriTenutoFinoA = performance.now() + 1200;
         avvia();
     }
 
@@ -474,6 +498,8 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         muoviSuPercorso: muoviSuPercorso,
         muoviLibero: muoviLibero,
         ruota: ruota,
+        giraSguardo: giraSguardo,
+        sguardoLibero: sguardoALibera,
         mezzoGiro: mezzoGiro,
         direzione: dirMod,                                   // dove si vuole guardare
         direzioneVista: () => ((V.dir % 360) + 360) % 360,   // dove si sta guardando davvero (segue piano)
