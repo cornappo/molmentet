@@ -24,9 +24,9 @@
 
     <div id="toast" role="status"></div>
 
-    <!-- Indicatore dell'inclinazione: il pallino si sposta come si piega il telefono -->
-    <div id="indicatore" aria-hidden="true">
-        <div id="ind-cerchio"><div id="ind-pallino"></div></div>
+    <!-- Indicatore dell'inclinazione: il pallino si sposta come si piega il telefono; toccando il cerchio si ferma/riparte la navigazione -->
+    <div id="indicatore">
+        <div id="ind-cerchio" role="button" tabindex="0" aria-pressed="false" aria-label="Ferma o fai ripartire la navigazione"><div id="ind-pallino"></div></div>
         <div id="ind-testo"></div>
     </div>
 
