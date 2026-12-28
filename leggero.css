@@ -1,0 +1,64 @@
+/* Molmentet leggero: 3D a tutto schermo, cerchietto con la mappa, comandi a inclinazione */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1c2a1c; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+
+#vista3d { position: fixed; inset: 0; z-index: 1; background: #8fc1ee; }
+#caricamento { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; background: rgba(0,0,0,.65); padding: 10px 16px; border-radius: 10px; font-size: 15px; display: none; }
+#caricamento.si { display: block; }
+
+/* ---------- Il cerchietto con la mappa ---------- */
+#mini {
+    position: fixed; left: calc(10px + env(safe-area-inset-left, 0px)); top: calc(10px + env(safe-area-inset-top, 0px));
+    width: 112px; height: 112px; z-index: 8;
+    border-radius: 50%; overflow: hidden; border: 3px solid #fff; background: #dde8d4;
+    box-shadow: 0 2px 8px rgba(0,0,0,.55); cursor: pointer;
+    transition: width .25s ease, height .25s ease, left .25s ease, top .25s ease, border-radius .25s ease;
+}
+#mini-mappa { position: absolute; inset: 0; }
+#mini-chiudi { display: none; position: absolute; right: 12px; top: calc(12px + env(safe-area-inset-top, 0px)); z-index: 3; width: 44px; height: 44px; border-radius: 50%; border: none; background: #fff; color: #202124; font-size: 28px; line-height: 1; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+#mini-guida { display: none; position: absolute; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 3; background: rgba(0,0,0,.65); padding: 8px 14px; border-radius: 18px; font-size: 14px; white-space: nowrap; pointer-events: none; }
+#mini.grande { left: 0; top: 0; width: 100%; height: 100%; border: none; border-radius: 0; z-index: 12; cursor: default; }
+#mini.grande #mini-chiudi, #mini.grande #mini-guida { display: block; }
+.freccia-mini { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; }
+.freccia-mini > div { width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 22px solid #1a73e8; filter: drop-shadow(0 0 2px #fff) drop-shadow(0 1px 2px rgba(0,0,0,.6)); transition: transform .12s linear; }
+
+/* ---------- Messaggio ---------- */
+#toast { position: fixed; left: 50%; top: calc(18px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 20; max-width: 78vw; background: rgba(0,0,0,.78); padding: 9px 16px; border-radius: 18px; font-size: 14px; text-align: center; display: none; pointer-events: none; }
+
+/* ---------- Indicatore dell'inclinazione ---------- */
+#indicatore { position: fixed; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 7; display: none; flex-direction: column; align-items: center; gap: 4px; pointer-events: none; }
+body.con-tilt #indicatore { display: flex; }
+#ind-cerchio { position: relative; width: 84px; height: 84px; border-radius: 50%; background: rgba(0,0,0,.35); border: 2px solid rgba(255,255,255,.75); }
+#ind-pallino { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #2ecc71; box-shadow: 0 0 0 2px #fff; }
+#ind-testo { font-size: 12px; background: rgba(0,0,0,.55); padding: 2px 9px; border-radius: 10px; min-height: 18px; }
+#ind-testo:empty { display: none; }
+
+/* ---------- Pulsanti ---------- */
+#barra { position: fixed; right: calc(10px + env(safe-area-inset-right, 0px)); top: calc(10px + env(safe-area-inset-top, 0px)); z-index: 7; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+#barra button { min-width: 96px; padding: 9px 12px; border: none; border-radius: 18px; background: rgba(0,0,0,.6); color: #fff; font-size: 14px; }
+#barra button.acceso { background: #1a73e8; }
+body.mini-grande #barra, body.mini-grande #tasti, body.mini-grande #indicatore { display: none; }
+
+#tasti { position: fixed; right: calc(14px + env(safe-area-inset-right, 0px)); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 7; width: 168px; height: 168px; display: none; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1fr 1fr 1fr; gap: 4px; }
+body.con-tasti #tasti { display: grid; }
+#tasti button { border: none; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 22px; touch-action: none; }
+#tasti button.giu { background: #1a73e8; }
+#t-su { grid-column: 2; grid-row: 1; }
+#t-sx { grid-column: 1; grid-row: 2; }
+#t-dx { grid-column: 3; grid-row: 2; }
+#t-giu { grid-column: 2; grid-row: 3; }
+
+/* ---------- Avvio (serve un tocco per il permesso dei sensori, su iPhone) ---------- */
+#avvio { position: fixed; inset: 0; z-index: 30; display: none; align-items: center; justify-content: center; background: rgba(20,30,20,.88); }
+#avvio.si { display: flex; }
+#avvio .scheda { max-width: 340px; margin: 16px; padding: 22px; background: #fff; color: #202124; border-radius: 14px; text-align: center; }
+#avvio h1 { margin: 0 0 10px; font-size: 22px; }
+#avvio p { margin: 0 0 18px; font-size: 15px; line-height: 1.4; }
+#avvio button { padding: 12px 28px; border: none; border-radius: 22px; background: #1a73e8; color: #fff; font-size: 17px; }
+
+#crediti { position: fixed; right: calc(8px + env(safe-area-inset-right, 0px)); bottom: calc(2px + env(safe-area-inset-bottom, 0px)); z-index: 5; font-size: 10px; color: rgba(255,255,255,.85); text-shadow: 0 0 3px #000; }
+#crediti a { color: inherit; }
+body.con-tasti #crediti, body.mini-grande #crediti { display: none; }
+
+/* I crediti del 3D (MapLibre) stanno in basso a sinistra, piccoli */
+#vista3d .maplibregl-ctrl-bottom-right { right: auto; left: 0; }
