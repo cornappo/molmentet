@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+    <title>Molmentet leggero · strade OpenStreetMap in 3D</title>
+    <meta name="theme-color" content="#1a73e8">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <link rel="stylesheet" href="leggero.css">
+</head>
+<body>
+    <!-- Lo schermo grande: la vista 3D ricostruita (terreno, edifici, foto aerea) -->
+    <div id="vista3d"></div>
+    <div id="caricamento" role="status">Carico la vista 3D…</div>
+
+    <!-- Il cerchietto con la mappa di OpenStreetMap: toccandolo si ingrandisce (e lì si può toccare un punto per andarci) -->
+    <div id="mini" role="button" tabindex="0" aria-label="Mappa: tocca per ingrandire">
+        <div id="mini-mappa"></div>
+        <button id="mini-chiudi" type="button" aria-label="Chiudi la mappa">×</button>
+        <div id="mini-guida">Tocca un punto della mappa per andarci</div>
+    </div>
+
+    <div id="toast" role="status"></div>
+
+    <!-- Indicatore dell'inclinazione: il pallino si sposta come si piega il telefono -->
+    <div id="indicatore" aria-hidden="true">
+        <div id="ind-cerchio"><div id="ind-pallino"></div></div>
+        <div id="ind-testo"></div>
+    </div>
+
+    <div id="barra">
+        <button id="b-tilt" type="button" aria-pressed="false" title="Guida inclinando il telefono">Inclina</button>
+        <button id="b-ricentra" type="button" title="Il telefono, tenuto così, è «fermo»">Ricentra</button>
+        <button id="b-senso" type="button" title="Mezzo giro: vai nell'altro senso">↺ Senso</button>
+    </div>
+
+    <!-- Tasti sullo schermo (per chi non inclina e non ha la tastiera) -->
+    <div id="tasti">
+        <button id="t-su" type="button" aria-label="Avanti">▲</button>
+        <button id="t-sx" type="button" aria-label="Gira a sinistra">◀</button>
+        <button id="t-giu" type="button" aria-label="Indietro">▼</button>
+        <button id="t-dx" type="button" aria-label="Gira a destra">▶</button>
+    </div>
+
+    <div id="avvio">
+        <div class="scheda">
+            <h1>Molmentet leggero</h1>
+            <p>Si cammina sulle strade di OpenStreetMap, in 3D. Inclina il telefono in avanti per andare, a destra o a sinistra per girare.</p>
+            <button id="avvio-btn" type="button">Comincia</button>
+        </div>
+    </div>
+
+    <div id="crediti">Strade © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></div>
+
+    <script src="strade-osm.js"></script>
+    <script src="vista3d.js"></script>
+    <script src="leggero.js"></script>
+</body>
+</html>

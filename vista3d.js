@@ -228,6 +228,7 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
             } catch (e) { /* cielo semplice */ }
             chiudiCrediti();
             pronta = true;
+            applicaFilo();
             if (typeof nascondiMessaggioFoto === 'function') nascondiMessaggioFoto();
             avvia();
         });
@@ -421,7 +422,52 @@ let senso = 1;                  // 1 = si guarda verso la fine del percorso, -1 
         return carica();
     }
 
+    /* ---------------- Il filo verde: le strade di OpenStreetMap, appoggiate al terreno ---------------- */
+    // geo: { tutte: [[{lat, lng}, ...], ...], avanti: [{lat, lng}, ...] } oppure null (si nasconde).
+    let filoDati = null;
+    // Larghezza di una linea appoggiata al terreno, in metri veri (non in pixel): sul terreno i pixel diventano metri e
+    // da vicino la linea sarebbe larga come la strada. In MapLibre (tessere da 512 px) 1 px vale 54370 / 2^zoom metri a 46° di latitudine.
+    function larghezzaMetri(m) {
+        return ['interpolate', ['exponential', 2], ['zoom'], 10, m / (54370 / 1024), 22, m / (54370 / 4194304)];
+    }
+    function applicaFilo() {
+        if (!mappa || !pronta) return;
+        try {
+            const sorg = mappa.getSource('filo-osm');
+            const linee = filoDati ? (filoDati.tutte || []).filter((l) => l.length > 1) : [];
+            const avanti = filoDati && filoDati.avanti && filoDati.avanti.length > 1 ? filoDati.avanti : null;
+            if (!linee.length && !avanti) {
+                // niente da disegnare: lo strato si toglie del tutto (sul terreno ogni strato costa a ogni immagine)
+                if (mappa.getLayer('filo-osm-forte')) mappa.removeLayer('filo-osm-forte');
+                if (mappa.getLayer('filo-osm')) mappa.removeLayer('filo-osm');
+                if (sorg) mappa.removeSource('filo-osm');
+                return;
+            }
+            const features = [];
+            const linea = (punti, forte) => ({ type: 'Feature', properties: { forte: forte }, geometry: { type: 'LineString', coordinates: punti.map((p) => [p.lng, p.lat]) } });
+            for (const l of linee) features.push(linea(l, 0));
+            if (avanti) features.push(linea(avanti, 1));
+            const dati = { type: 'FeatureCollection', features: features };
+            if (sorg) {
+                sorg.setData(dati);
+            } else {
+                mappa.addSource('filo-osm', { type: 'geojson', data: dati });
+                // due strati con paint costante e filtro (più leggeri delle espressioni per-elemento, sul terreno)
+                mappa.addLayer({
+                    id: 'filo-osm', type: 'line', source: 'filo-osm', filter: ['!=', ['get', 'forte'], 1],
+                    paint: { 'line-color': '#2ecc71', 'line-width': larghezzaMetri(0.15), 'line-opacity': 0.75 }
+                });
+                mappa.addLayer({
+                    id: 'filo-osm-forte', type: 'line', source: 'filo-osm', filter: ['==', ['get', 'forte'], 1],
+                    paint: { 'line-color': '#2ecc71', 'line-width': larghezzaMetri(0.3), 'line-opacity': 0.95 }
+                });
+            }
+        } catch (e) { console.warn('filo verde 3D', e); }
+    }
+    function filo(geo) { filoDati = geo || null; applicaFilo(); }
+
     window.vista3d = {
+        filo: filo,
         prepara: prepara,
         attiva: attivaVista,
         vaiA: vaiA,

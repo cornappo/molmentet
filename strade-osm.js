@@ -264,6 +264,36 @@
         return { punti: campionati, i: i };
     }
 
+    /* ---------------- Le strade attorno, da disegnare (il «filo verde») ---------------- */
+    // Le strade entro raggioM metri da (lat, lng), come linee [[{lat,lng}, ...], ...]. I tratti di una stessa via,
+    // uno dopo l'altro, restano in una sola linea.
+    function lineeIntorno(g, lat, lng, raggioM) {
+        const fuori = [];
+        if (!g || !g.archi.length) return fuori;
+        const kx = Math.cos(lat * RAD) * R_TERRA * RAD, ky = R_TERRA * RAD;
+        let corrente = null, ultimo = -2;
+        for (let i = 0; i < g.archi.length; i++) {
+            const e = g.archi[i];
+            const a = nodoDi(g, e.a), b = nodoDi(g, e.b);
+            const ax = (a.lng - lng) * kx, ay = (a.lat - lat) * ky;
+            const dx = (b.lng - a.lng) * kx, dy = (b.lat - a.lat) * ky;
+            const l2 = dx * dx + dy * dy;
+            let f = l2 > 0 ? -(ax * dx + ay * dy) / l2 : 0;
+            f = Math.max(0, Math.min(1, f));
+            const px = ax + dx * f, py = ay + dy * f;
+            if (Math.sqrt(px * px + py * py) > raggioM) continue;
+            const prima = ultimo === i - 1 ? g.archi[i - 1] : null;
+            if (corrente && prima && prima.w === e.w && prima.b === e.a) {
+                corrente.push({ lat: b.lat, lng: b.lng });
+            } else {
+                corrente = [{ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: b.lng }];
+                fuori.push(corrente);
+            }
+            ultimo = i;
+        }
+        return fuori;
+    }
+
     /* ---------------- Scaricare le strade (Overpass) ---------------- */
     const SERVER = [
         'https://overpass-api.de/api/interpreter',
@@ -359,6 +389,7 @@
         domanda: domanda, carica: carica, svuotaMemoria: svuotaMemoria,
         RAGGIO_INCROCIO_M: RAGGIO_INCROCIO_M, PASSO_DIREZIONE_M: PASSO_DIREZIONE_M
     };
+    API.lineeIntorno = lineeIntorno;
     radice.stradeOSM = API;
     if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);
