@@ -294,6 +294,19 @@
         }
         return null;
     }
+    // Uno scarico fatto proprio qui (entro m metri dal punto): le strade attorno sono tutte, per tutto il raggio.
+    function cacheCentrata(lat, lng, m) {
+        for (const c of cache) {
+            if (distM(c, { lat: lat, lng: lng }) <= m) return c;
+        }
+        return null;
+    }
+    const CENTRATO_M = 25;
+    // Il grafo già in memoria che copre il punto (senza scaricare niente), oppure null.
+    function grafoInMemoria(lat, lng) {
+        const c = cacheCheCopre(lat, lng);
+        return c ? c.grafo : null;
+    }
 
     async function scarica(lat, lng, opz) {
         opz = opz || {};
@@ -321,12 +334,14 @@
 
     // Il grafo delle strade attorno a (lat, lng): dalla memoria se c'è, altrimenti si scarica.
     // Ritorna il grafo o null (non disponibile: l'app deve cavarsela senza).
+    // opz.centrato: serve uno scarico fatto proprio attorno al punto (per sapere se in tutto il raggio c'è una strada o no).
     async function carica(lat, lng, opz) {
         if (radice.STRADE_OSM === false) return null;
-        const c = cacheCheCopre(lat, lng);
+        const centrato = !!(opz && opz.centrato);
+        const c = centrato ? cacheCentrata(lat, lng, CENTRATO_M) : cacheCheCopre(lat, lng);
         if (c) return c.grafo;
         if (Date.now() < nonRiprovareFinoA) return null;
-        if (inCorso && distM(inCorso, { lat: lat, lng: lng }) < RAGGIO_SCARICO_M - RINNOVO_M) {
+        if (inCorso && distM(inCorso, { lat: lat, lng: lng }) < (centrato ? CENTRATO_M : RAGGIO_SCARICO_M - RINNOVO_M)) {
             try { return await inCorso.promessa; } catch (e) { return null; }
         }
         const mio = { lat: lat, lng: lng };
@@ -356,7 +371,7 @@
         distM: distM, rotta: rotta, diffAng: diffAng,
         costruisciGrafo: costruisciGrafo, aggancia: aggancia, cammina: cammina, direzioni: direzioni,
         scegliDirezione: scegliDirezione, passo: passo, tratto: tratto, campiona: campiona,
-        domanda: domanda, carica: carica, svuotaMemoria: svuotaMemoria,
+        domanda: domanda, carica: carica, grafoInMemoria: grafoInMemoria, svuotaMemoria: svuotaMemoria,
         RAGGIO_INCROCIO_M: RAGGIO_INCROCIO_M, PASSO_DIREZIONE_M: PASSO_DIREZIONE_M
     };
     radice.stradeOSM = API;
