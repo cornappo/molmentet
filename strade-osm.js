@@ -225,6 +225,39 @@
         return migliore && scarto <= (maxGradi == null ? 100 : maxGradi) ? migliore : null;
     }
 
+    // Le svolte che si incontrano andando dritti per 'metri' metri nel verso dato (verso +1/-1 dell'arco di snap), anche
+    // oltre i nodi intermedi: direzioni() guarda solo il nodo in fondo all'arco in cui si è, qui si guarda tutta la strada davanti.
+    // Ritorna [{ dir, tipo: 'svolta', st, svolta: { nodo, arco }, dist }]: st è sempre il punto di partenza (come in direzioni()),
+    // quindi si può dare a passo() e tratto(); dist = metri da qui all'incrocio.
+    function svolteAvanti(g, snap, verso, metri) {
+        const fuori = [];
+        if (!g || !snap) return fuori;
+        const st0 = { arco: snap.arco, f: snap.f, verso: verso };
+        let st = st0, percorsa = 0, guardia = 0;
+        while (guardia++ < 60) {
+            const dN = distAlNodo(g, st);
+            if (percorsa + dN > metri) break;
+            const e = g.archi[st.arco];
+            const idNodo = st.verso > 0 ? e.b : e.a;
+            const N = nodoDi(g, idNodo);
+            const oltre = cammina(g, st, dN + 0.05);          // si passa il nodo andando dritti
+            const dritto = oltre.st.arco;
+            if (dritto !== st.arco) {
+                for (const c of N.archi) {
+                    if (c === st.arco || c === dritto) continue;
+                    const vc = g.archi[c].a === idNodo ? 1 : -1;
+                    const rr = cammina(g, { arco: c, f: vc > 0 ? 0 : 1, verso: vc }, PASSO_DIREZIONE_M);
+                    if (distM(N, rr) < 3) continue;      // strada che finisce lì
+                    fuori.push({ dir: rotta(N, rr), tipo: 'svolta', st: st0, svolta: { nodo: idNodo, arco: c }, dist: percorsa + dN });
+                }
+            }
+            if (oltre.fine || dritto === st.arco) break;
+            percorsa += dN;
+            st = { arco: dritto, f: oltre.st.verso > 0 ? 0 : 1, verso: oltre.st.verso };
+        }
+        return fuori;
+    }
+
     // Un passo di 'metri' nella direzione data. Ritorna { lat, lng, marcia, st, fine } oppure null.
     function passo(g, d, metri) {
         const r = cammina(g, d.st, metri, d.svolta ? { svolta: d.svolta } : null);
@@ -390,6 +423,7 @@
         RAGGIO_INCROCIO_M: RAGGIO_INCROCIO_M, PASSO_DIREZIONE_M: PASSO_DIREZIONE_M
     };
     API.lineeIntorno = lineeIntorno;
+    API.svolteAvanti = svolteAvanti;
     radice.stradeOSM = API;
     if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);

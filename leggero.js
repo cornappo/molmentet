@@ -27,6 +27,7 @@
     // Con ?filo3d=0 nell'indirizzo (o localStorage leggero_filo3d = 0) nel 3D non si disegna; resta sul cerchietto.
     const FILO_3D = !(new URLSearchParams(location.search).get('filo3d') === '0' || lsGet('leggero_filo3d') === '0');
     const RAGGIO_PUNTO_M = 300;                           // toccando la mappa si va sulla strada più vicina entro questa distanza
+    const ANTICIPO_SVOLTA_M = SO.RAGGIO_INCROCIO_M;       // come nell'app: un incrocio conta se è entro questa distanza davanti
 
     /* ---------------- Funzioni pure (provate nei test) ---------------- */
     // Sterzo: zona morta di 6°, poi sale fino a 1 a 28°.
@@ -36,34 +37,40 @@
         const v = Math.min(1, (a - 6) / 22);
         return d < 0 ? -v : v;
     }
-    // Avanti/indietro: zona morta di 7°, normale fino a 25°, oltre si corre (fino a 1,8). Indietro al massimo -1.
+    // Avanti/indietro: zona morta di 7°, poi la velocità sale piano fino alla normale (1) a 25°; oltre accelera sempre di più,
+    // man mano che si inclina (a 50° è 3, cioè 9 m/s). Indietro al massimo -1.
     function curvaAvanti(d) {
         const a = Math.abs(d);
         if (a < 7) return 0;
         if (d < 0) return -Math.min(1, (a - 7) / 18);
-        return a <= 25 ? (a - 7) / 18 : 1 + 0.8 * Math.min(1, (a - 25) / 20);
+        if (a <= 25) return (a - 7) / 18;
+        return 1 + 2 * Math.pow(Math.min(1, (a - 25) / 25), 1.5);
     }
     // Differenza d'angolo a - b con il segno, tra -180 e 180 (+ = a è a destra di b)
     function diffFirmata(a, b) {
         const d = (((a - b) % 360) + 540) % 360 - 180;
         return d === -180 ? 180 : d;
     }
-    // La svolta giusta per un lato (+1 destra, -1 sinistra): tra le svolte che si incontrano davanti (entro il raggio
-    // dell'incrocio) quella più vicina a un angolo retto. lista = SO.direzioni(); marcia = direzione in cui si cammina.
-    function scegliSvolta(lista, marcia, lato) {
-        if (!lista || !lista.length) return null;
-        const avanti = SO.scegliDirezione(lista.filter((x) => x.tipo === 'lungo'), marcia, 100);
-        if (!avanti) return null;
-        let migliore = null, scartoMigliore = Infinity;
-        for (const d of lista) {
-            if (d.tipo !== 'svolta' || !d.svolta || d.dist > SO.RAGGIO_INCROCIO_M) continue;
-            if (d.st.arco !== avanti.st.arco || d.st.verso !== avanti.st.verso) continue;      // l'incrocio davanti, non quello dietro
-            const giro = diffFirmata(d.dir, marcia);
-            if ((giro > 0 ? 1 : -1) !== lato || Math.abs(giro) < 25 || Math.abs(giro) > 160) continue;
-            const scarto = Math.abs(Math.abs(giro) - 90);
-            if (scarto < scartoMigliore) { scartoMigliore = scarto; migliore = d; }
+    // Come in Street View: «avanti» va lungo la strada che è più vicina a dove si guarda. candidati = [{ dir, tipo: 'lungo' |
+    // 'svolta', ... }], guardo = direzione in cui si vuole andare (gradi dal nord). A parità si resta dritti ('lungo').
+    // bonus(c) (facoltativo) = gradi di vantaggio dati a un candidato, per non cambiare idea per un niente.
+    function viaPiuVicina(candidati, guardo, bonus) {
+        let migliore = null, punti = Infinity;
+        for (const c of candidati || []) {
+            const s2 = Math.abs(diffFirmata(c.dir, guardo)) - (bonus ? bonus(c) : 0);
+            const pari = Math.abs(s2 - punti) < 1e-9;
+            if (s2 < punti - 1e-9 || (pari && migliore && migliore.tipo !== 'lungo' && c.tipo === 'lungo')) { punti = s2; migliore = c; }
         }
         return migliore;
+    }
+    // Le strade che si possono prendere da qui andando nel verso 'viaggio' (gradi): proseguire dritti, e le svolte degli incroci
+    // entro ANTICIPO_SVOLTA_M metri davanti (anche se non sono nell'arco in cui si è).
+    function candidatiVia(gr, snap, viaggio) {
+        if (!gr || !snap) return [];
+        const lunghi = SO.direzioni(gr, snap).filter((x) => x.tipo === 'lungo');
+        const avanti = SO.scegliDirezione(lunghi, viaggio, 100);
+        if (!avanti) return [];
+        return [avanti].concat(SO.svolteAvanti(gr, snap, avanti.st.verso, ANTICIPO_SVOLTA_M));
     }
     // I punti della guida da (i, f) in avanti per 'metri', nel senso dato (1: indici che crescono, -1: che calano)
     function trattoAvanti(guida, i, f, senso, metri) {
@@ -138,13 +145,14 @@
         const lista = SO.direzioni(q.g, q.snap);
         if (!lista.length) { if (opz.perforza) guida = []; return false; }
         let d = null;
-        if (scelta) d = scelta(lista);
+        if (opz.scegli) d = opz.scegli(q.g, q.snap);
+        else if (scelta) d = scelta(lista);
         else {
             const lunghe = lista.filter((x) => x.tipo === 'lungo');
             d = SO.scegliDirezione(lunghe.length ? lunghe : lista, typeof dir === 'number' ? dir : marcia, opz.maxScarto == null ? 100 : opz.maxScarto);
         }
         // In fondo a una strada che finisce, guardando oltre: si resta sul tratto che c'è
-        if (!d) { guidaAvantiM = 0; return false; }
+        if (!d) { if (!opz.scegli) guidaAvantiM = 0; return false; }
         if (!d.svolta) ultimaSvolta = null;
         const tr = SO.tratto(q.g, d, 400, 200, 8);
         if (tr.punti.length < 2) { if (opz.perforza) guida = []; return false; }
@@ -155,7 +163,7 @@
         for (let k = i; k < tr.punti.length - 1; k++) guidaAvantiM += SO.distM(tr.punti[k], tr.punti[k + 1]);
         marcia = SO.rotta(a, b);
         ultimaPos = { lat: a.lat, lng: a.lng, i: i, f: 0 };
-        V3.vaiA(a.lat, a.lng, marcia, { subito: !!opz.subito });
+        V3.vaiA(a.lat, a.lng, marcia, { subito: !!opz.subito, tieniSguardo: !!opz.tieniSguardo });
         if (opz.testo) avviso(opz.testo);
         filoTutteCentro = null;
         aggiornaFilo(true);
@@ -185,28 +193,52 @@
         // vicino a un'estremità del tratto (o in fondo) se ne prepara uno nuovo, prima di restare senza
         const verso = senso * (metri >= 0 ? 1 : -1);
         const rimasti = verso > 0 ? guida.length - 1 - r.i : r.i;
-        if ((rimasti < 8 || r.fine) && Date.now() - ultimaGuida > 1500) ricostruisci({ lat: r.lat, lng: r.lng }, marcia, null, {});
+        if ((rimasti < 8 || r.fine) && Date.now() - ultimaGuida > 1500) ricostruisci({ lat: r.lat, lng: r.lng }, marcia, null, { tieniSguardo: true });
         if (r.fine && guidaAvantiM > 30 && Date.now() - ultimaGuida < 1500) r.fine = false;   // si sta preparando il tratto dopo
         aggiornaFilo(false);
         return r;
     }
 
-    // Agli incroci, inclinando a destra o a sinistra si prende la svolta di quel lato
+    // Come in Street View: si guarda verso una stradina e si va avanti, e si prende quella. 'viaggio' = direzione in cui ci si muove
+    // lungo la strada adesso; 'intento' = direzione in cui si vuole andare (dove si guarda, o l'opposto se si va indietro).
+    // La posizione resta sempre sulle strade di OpenStreetMap: cambia solo la strada su cui si cammina.
     let svoltaInCorso = false, ultimaProvaT = 0;
-    async function provaSvolta(lato) {
+    let pianoBloccato = false;        // una scelta fatta resta così finché non si gira di nuovo la vista (lo sguardo che torna da solo non conta)
+    const chiaveSvolta = (c) => c.svolta.nodo + ':' + c.svolta.arco;
+    const VANTAGGIO_GRADI = 10;       // per cambiare strada bisogna guardare almeno così più vicino all'altra
+    async function provaSvolta(viaggio, intento) {
         if (svoltaInCorso || !g || !ultimaPos || performance.now() - ultimaProvaT < 350) return false;
         svoltaInCorso = true;
         ultimaProvaT = performance.now();
         try {
             const snap = SO.aggancia(g, ultimaPos.lat, ultimaPos.lng, 40);
             if (!snap) return false;
-            const d = scegliSvolta(SO.direzioni(g, snap), marcia, lato);
-            if (!d) return false;
-            const chiave = d.svolta.nodo + ':' + d.svolta.arco;
-            if (chiave === ultimaSvolta) return false;
-            const m0 = marcia;
-            const fatto = await ricostruisci({ lat: snap.lat, lng: snap.lng }, m0, (lista) => scegliSvolta(lista, m0, lato), { testo: lato > 0 ? 'Giro a destra' : 'Giro a sinistra' });
-            if (fatto) ultimaSvolta = chiave;
+            const cand = candidatiVia(g, snap, viaggio);
+            // Una svolta già decisa che non è più davanti (passata) non conta più
+            if (ultimaSvolta && !cand.some((c) => c.tipo === 'svolta' && chiaveSvolta(c) === ultimaSvolta)) ultimaSvolta = null;
+            const decisa = ultimaSvolta;
+            // Chi c'è già ha un piccolo vantaggio: la dritta, o la svolta già decisa
+            const bonus = (c) => ((decisa ? c.tipo === 'svolta' && chiaveSvolta(c) === decisa : c.tipo === 'lungo') ? VANTAGGIO_GRADI : 0);
+            const via = viaPiuVicina(cand, intento, bonus);
+            if (!via) return false;
+            let testo;
+            if (via.tipo === 'svolta') {
+                if (chiaveSvolta(via) === decisa) return false;
+                testo = diffFirmata(via.dir, viaggio) > 0 ? 'Giro a destra' : 'Giro a sinistra';
+            } else {
+                if (!decisa) return false;
+                testo = 'Dritto';
+            }
+            // La guida si rifà subito (con la svolta all'incrocio, o dritta se si cambia idea): si cammina fin lì e poi si gira.
+            // Lo sguardo resta dov'è e poi torna piano sulla strada.
+            const fatto = await ricostruisci({ lat: snap.lat, lng: snap.lng }, viaggio, null, {
+                scegli: (gr, sn) => {
+                    const v = viaPiuVicina(candidatiVia(gr, sn, viaggio), intento, bonus);
+                    return v && (v.tipo === 'svolta') === (via.tipo === 'svolta') ? v : null;
+                },
+                tieniSguardo: true, testo: testo
+            });
+            if (fatto) { ultimaSvolta = via.tipo === 'svolta' ? chiaveSvolta(via) : null; pianoBloccato = true; V3.sguardoLibero(false); }
             return fatto;
         } finally { svoltaInCorso = false; }
     }
@@ -358,20 +390,29 @@
         if (timer) { clearInterval(timer); timer = null; }
         vel = 0; ultimoT = 0;
     }
+    // «Avanti» va verso dove si guarda (come in Street View): se lo sguardo è girato oltre 90° dalla strada, avanti è all'indietro
+    let versoViaggio = 1;
     function tick() {
         const L = lettura();
-        // Accelera in fretta, frena dolcemente
-        vel += (L.v - vel) * (Math.abs(L.v) > Math.abs(vel) ? 0.25 : 0.12);
-        if (Math.abs(L.v) < 0.15 && Math.abs(vel) < 0.12) vel = 0;
-        if (vel === 0 && Math.abs(L.t) < 0.12) { fermaTick(); return; }
         const ora = performance.now();
         const dt = ultimoT ? Math.min(0.25, (ora - ultimoT) / 1000) : 0.05;
+        // Sinistra e destra girano la vista, liberamente: resta dove la si lascia
+        if (Math.abs(L.t) >= 0.12) { V3.giraSguardo(L.t * 95 * dt, guida.length > 1 ? guida : null); pianoBloccato = false; }
+        const fuori = diffFirmata(V3.direzione(), marcia);
+        if (versoViaggio > 0 && Math.abs(fuori) > 100) versoViaggio = -1;
+        else if (versoViaggio < 0 && Math.abs(fuori) < 80) versoViaggio = 1;
+        const v = L.v * versoViaggio;
+        // Accelera in fretta, frena dolcemente
+        vel += (v - vel) * (Math.abs(v) > Math.abs(vel) ? 0.25 : 0.12);
+        if (Math.abs(v) < 0.15 && Math.abs(vel) < 0.12) vel = 0;
+        if (vel === 0 && Math.abs(L.t) < 0.12) { fermaTick(); return; }
         ultimoT = ora;
-        if (Math.abs(L.t) >= 0.12) {
-            V3.ruota(L.t * 95 * dt, guida.length > 1 ? guida : null);
-            if (Math.abs(L.t) > 0.55) provaSvolta(L.t > 0 ? 1 : -1);
-        }
         if (Math.abs(vel) >= 0.15) {
+            // Si va verso dove si guarda: se è una stradina più vicina che la dritta, si prende quella
+            const viaggio = vel > 0 ? marcia : (marcia + 180) % 360;
+            const guardo = V3.direzione();
+            const intento = L.v >= 0 ? guardo : (guardo + 180) % 360;
+            if (!pianoBloccato && (ultimaSvolta || Math.abs(diffFirmata(intento, viaggio)) > 20)) provaSvolta(viaggio, intento);
             const r = muovi(vel * VELOCITA_BASE * dt);
             if (r && r.fine) { avviso('La strada finisce qui.'); vel *= 0.4; }
         }
@@ -612,9 +653,9 @@
     // Per i test
     window.leggero = {
         stato: () => ({ pos: ultimaPos, marcia: marcia, guida: guida.length, avantiM: guidaAvantiM, senso: V3.senso(), tiltAttivo: tiltAttivo, riceviEventi: riceviEventi, neutro: !!neutro, appoggiato: appoggiato, vel: vel, miniGrande: miniGrande }),
-        vaiAlPunto: vaiAlPunto, vaiDaMappa: vaiDaMappa, muovi: muovi, provaSvolta: provaSvolta, ricentra: ricentra,
+        vaiAlPunto: vaiAlPunto, vaiDaMappa: vaiDaMappa, muovi: muovi, ricentra: ricentra,
         apriGrande: apriGrande, chiudiGrande: chiudiGrande, filo: () => filoDati, mini: () => mini, ing: ing,
-        guida: () => guida, impostaTilt: impostaTilt,
-        _pure: { curvaSterzo: curvaSterzo, curvaAvanti: curvaAvanti, diffFirmata: diffFirmata, scegliSvolta: scegliSvolta, trattoAvanti: trattoAvanti }
+        guida: () => guida, impostaTilt: impostaTilt, candidatiVia: candidatiVia, provaSvolta: provaSvolta,
+        _pure: { curvaSterzo: curvaSterzo, curvaAvanti: curvaAvanti, diffFirmata: diffFirmata, viaPiuVicina: viaPiuVicina, trattoAvanti: trattoAvanti }
     };
 })();
