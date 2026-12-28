@@ -28,6 +28,10 @@
     const FILO_3D = !(new URLSearchParams(location.search).get('filo3d') === '0' || lsGet('leggero_filo3d') === '0');
     const RAGGIO_PUNTO_M = 300;                           // toccando la mappa si va sulla strada più vicina entro questa distanza
     const ANTICIPO_SVOLTA_M = SO.RAGGIO_INCROCIO_M;       // come nell'app: un incrocio conta se è entro questa distanza davanti
+    const RITORNO_ATTESA_S = 1.2;                         // mentre si cammina, la vista girata aspetta un po' dall'ultima girata...
+    const RITORNO_TAU_S = 2.5;                            // ...e poi torna piano sulla direzione di marcia (costante di tempo)
+    const ACCEL_TAU_S = 0.35;                             // l'andatura segue l'inclinazione in due passi, ognuno con questa costante: partenza e frenata dolci
+    const VEL_MIN = 0.08;                                 // sotto questa andatura (1 = 3 m/s) si è fermi
 
     /* ---------------- Funzioni pure (provate nei test) ---------------- */
     // Sterzo: zona morta di 6°, poi sale fino a 1 a 28°.
@@ -37,14 +41,20 @@
         const v = Math.min(1, (a - 6) / 22);
         return d < 0 ? -v : v;
     }
-    // Avanti/indietro: zona morta di 7°, poi la velocità sale piano fino alla normale (1) a 25°; oltre accelera sempre di più,
-    // man mano che si inclina (a 50° è 3, cioè 9 m/s). Indietro al massimo -1.
+    // Avanti/indietro: zona morta di 7°, poi la velocità sale in modo continuo e sempre più forte (senza scalini):
+    // è 1 (3 m/s) a 25° e 3 (9 m/s) a 50° e oltre. Indietro al massimo -1.
     function curvaAvanti(d) {
         const a = Math.abs(d);
         if (a < 7) return 0;
         if (d < 0) return -Math.min(1, (a - 7) / 18);
-        if (a <= 25) return (a - 7) / 18;
-        return 1 + 2 * Math.pow(Math.min(1, (a - 25) / 25), 1.5);
+        return 3 * Math.pow(Math.min(1, (a - 7) / 43), 1.262);
+    }
+    // Andatura (1 = 3 m/s): segue l'inclinazione 'v' in due passi, ognuno con costante di tempo ACCEL_TAU_S, così la partenza e la
+    // frenata sono dolci (la velocità non fa scalini e nemmeno la sua variazione). Ritorna la nuova { vel, velObj } dopo 'dt' secondi.
+    function passoAndatura(vel, velObj, v, dt) {
+        const k = 1 - Math.exp(-dt / ACCEL_TAU_S);
+        const o = velObj + (v - velObj) * k;
+        return { vel: vel + (o - vel) * k, velObj: o };
     }
     // Differenza d'angolo a - b con il segno, tra -180 e 180 (+ = a è a destra di b)
     function diffFirmata(a, b) {
@@ -238,7 +248,7 @@
                 },
                 tieniSguardo: true, testo: testo
             });
-            if (fatto) { ultimaSvolta = via.tipo === 'svolta' ? chiaveSvolta(via) : null; pianoBloccato = true; V3.sguardoLibero(false); }
+            if (fatto) { ultimaSvolta = via.tipo === 'svolta' ? chiaveSvolta(via) : null; pianoBloccato = true; }
             return fatto;
         } finally { svoltaInCorso = false; }
     }
@@ -368,7 +378,9 @@
 
     /* ---------------- Comandi: tastiera, tasti sullo schermo, inclinazione ---------------- */
     const ing = { su: false, giu: false, sx: false, dx: false, shift: false, tilt: 0, tiltF: 0 };
-    let vel = 0, timer = null, ultimoT = 0;
+    let vel = 0, velObj = 0, timer = null, ultimoT = 0;
+    let navFerma = false;            // toccato il pallino: non si cammina più (la vista si può ancora girare)
+    let ultimaGirataT = 0;           // quando si è girata la vista l'ultima volta
 
     function lettura() {
         let f = 0, t = 0;
@@ -377,6 +389,7 @@
         t = clamp(t + ing.tilt, -1, 1);
         let v = f * (ing.shift ? 1.8 : 1);
         if (Math.abs(ing.tiltF) > Math.abs(v)) v = ing.tiltF;
+        if (navFerma) v = 0;
         return { v: v, t: t };
     }
 
@@ -388,26 +401,38 @@
     }
     function fermaTick() {
         if (timer) { clearInterval(timer); timer = null; }
-        vel = 0; ultimoT = 0;
+        vel = 0; velObj = 0; ultimoT = 0;
     }
     // «Avanti» va verso dove si guarda (come in Street View): se lo sguardo è girato oltre 90° dalla strada, avanti è all'indietro
     let versoViaggio = 1;
     function tick() {
         const L = lettura();
         const ora = performance.now();
-        const dt = ultimoT ? Math.min(0.25, (ora - ultimoT) / 1000) : 0.05;
-        // Sinistra e destra girano la vista, liberamente: resta dove la si lascia
-        if (Math.abs(L.t) >= 0.12) { V3.giraSguardo(L.t * 95 * dt, guida.length > 1 ? guida : null); pianoBloccato = false; }
+        const dt = ultimoT ? clamp((ora - ultimoT) / 1000, 0.02, 0.25) : 0.05;
+        // Sinistra e destra girano la vista, liberamente: resta girata finché la si tiene girata
+        const giro = Math.abs(L.t) >= 0.12;
+        if (giro) { V3.giraSguardo(L.t * 95 * dt, guida.length > 1 ? guida : null); pianoBloccato = false; ultimaGirataT = ora; }
         const fuori = diffFirmata(V3.direzione(), marcia);
         if (versoViaggio > 0 && Math.abs(fuori) > 100) versoViaggio = -1;
         else if (versoViaggio < 0 && Math.abs(fuori) < 80) versoViaggio = 1;
         const v = L.v * versoViaggio;
-        // Accelera in fretta, frena dolcemente
-        vel += (v - vel) * (Math.abs(v) > Math.abs(vel) ? 0.25 : 0.12);
-        if (Math.abs(v) < 0.15 && Math.abs(vel) < 0.12) vel = 0;
-        if (vel === 0 && Math.abs(L.t) < 0.12) { fermaTick(); return; }
+        // Partenza e frenata dolci: l'andatura segue l'inclinazione in due passi (senza strappi)
+        const eraFermo = Math.abs(vel) < VEL_MIN;
+        const an = passoAndatura(vel, velObj, v, dt);
+        vel = an.vel; velObj = an.velObj;
+        if (Math.abs(v) < VEL_MIN && Math.abs(velObj) < VEL_MIN && Math.abs(vel) < VEL_MIN * 0.75) vel = velObj = 0;
+        if (vel === 0 && !giro && Math.abs(v) < VEL_MIN) { fermaTick(); return; }
         ultimoT = ora;
-        if (Math.abs(vel) >= 0.15) {
+        // Quando si parte da fermi la vista aspetta un po' prima di tornare sulla marcia: il tempo di capire se si sta guardando una stradina
+        if (eraFermo && Math.abs(vel) >= VEL_MIN) ultimaGirataT = ora;
+        // Mentre si cammina la vista torna piano sulla direzione di marcia (la strada, nel verso in cui si guarda), dopo un po' che non
+        // la si gira e non prima di aver capito se si sta guardando una stradina. Da fermi resta dove la si è lasciata.
+        if (Math.abs(vel) >= VEL_MIN && !giro && !svoltaInCorso && ora - ultimaGirataT > RITORNO_ATTESA_S * 1000) {
+            const bers = versoViaggio > 0 ? 0 : 180;          // la strada, nel verso in cui si guarda
+            const delta = diffFirmata(bers, fuori) * (1 - Math.exp(-dt / RITORNO_TAU_S));
+            if (Math.abs(delta) > 0.001) V3.giraSguardo(delta, guida.length > 1 ? guida : null);
+        }
+        if (Math.abs(vel) >= VEL_MIN) {
             // Si va verso dove si guarda: se è una stradina più vicina che la dritta, si prende quella
             const viaggio = vel > 0 ? marcia : (marcia + 180) % 360;
             const guardo = V3.direzione();
@@ -462,7 +487,18 @@
     let avvisoNeutroFatto = false;
     const CAMPIONI_NEUTRO = 20;
 
-    function testoInd(txt) { $('ind-testo').textContent = txt || ''; }
+    function testoInd(txt) { $('ind-testo').textContent = navFerma ? 'Fermo: tocca per ripartire' : (txt || ''); }
+    // Toccando il pallino la navigazione si ferma (la vista si può ancora girare); un altro tocco la fa ripartire
+    function impostaFermo(on) {
+        on = !!on;
+        if (on === navFerma) return;
+        navFerma = on;
+        $('indicatore').classList.toggle('ferma', on);
+        $('ind-cerchio').setAttribute('aria-pressed', on ? 'true' : 'false');
+        testoInd('');
+        avviso(on ? 'Navigazione ferma: puoi solo girare la vista.' : 'Si riparte.');
+        if (!on) avviaTick();
+    }
     function aggiornaIndicatore() {
         $('ind-pallino').style.transform = 'translate(' + (ing.tilt * 30) + 'px,' + (-clamp(ing.tiltF, -1, 1) * 30) + 'px)';
     }
@@ -557,6 +593,7 @@
         } else {
             window.removeEventListener('devicemotion', onMovimento);
             tiltAttivo = false;
+            if (navFerma) { navFerma = false; $('indicatore').classList.remove('ferma'); $('ind-cerchio').setAttribute('aria-pressed', 'false'); }   // senza pallino non si potrebbe più ripartire
             ing.tilt = 0; ing.tiltF = 0;
             neutro = null; campioni = []; filtro = null; appoggiato = false;
             testoInd('');
@@ -579,6 +616,8 @@
             if (ok) lsSet('leggero_tilt', tiltAttivo ? '1' : '0');
         });
         $('b-ricentra').addEventListener('click', () => { ricentra(); avviso('Tieni il telefono fermo come lo vuoi tenere.'); });
+        $('ind-cerchio').addEventListener('click', (e) => { e.stopPropagation(); impostaFermo(!navFerma); });
+        $('ind-cerchio').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); impostaFermo(!navFerma); } });
         $('b-senso').addEventListener('click', () => {
             if (guida.length > 1) V3.mezzoGiro(guida);
             marcia = (marcia + 180) % 360;
@@ -652,10 +691,10 @@
 
     // Per i test
     window.leggero = {
-        stato: () => ({ pos: ultimaPos, marcia: marcia, guida: guida.length, avantiM: guidaAvantiM, senso: V3.senso(), tiltAttivo: tiltAttivo, riceviEventi: riceviEventi, neutro: !!neutro, appoggiato: appoggiato, vel: vel, miniGrande: miniGrande }),
+        stato: () => ({ pos: ultimaPos, marcia: marcia, guida: guida.length, avantiM: guidaAvantiM, senso: V3.senso(), tiltAttivo: tiltAttivo, riceviEventi: riceviEventi, neutro: !!neutro, appoggiato: appoggiato, vel: vel, miniGrande: miniGrande, ferma: navFerma }),
         vaiAlPunto: vaiAlPunto, vaiDaMappa: vaiDaMappa, muovi: muovi, ricentra: ricentra,
         apriGrande: apriGrande, chiudiGrande: chiudiGrande, filo: () => filoDati, mini: () => mini, ing: ing,
-        guida: () => guida, impostaTilt: impostaTilt, candidatiVia: candidatiVia, provaSvolta: provaSvolta,
-        _pure: { curvaSterzo: curvaSterzo, curvaAvanti: curvaAvanti, diffFirmata: diffFirmata, viaPiuVicina: viaPiuVicina, trattoAvanti: trattoAvanti }
+        guida: () => guida, impostaTilt: impostaTilt, impostaFermo: impostaFermo, candidatiVia: candidatiVia, provaSvolta: provaSvolta,
+        _pure: { curvaSterzo: curvaSterzo, curvaAvanti: curvaAvanti, passoAndatura: passoAndatura, diffFirmata: diffFirmata, viaPiuVicina: viaPiuVicina, trattoAvanti: trattoAvanti }
     };
 })();
