@@ -501,12 +501,14 @@ function initMap() {
 
 // Aggiorna il pallino giallo, il centro mappa e la direzione quando la foto cambia posizione.
 // 'sorgente' è 'google' oppure 'mapillary'.
-function gestisciPosizione(posIn, sorgente) {
+// opz.tieniIndice: la posizione è quella che qualcun altro ha già chiesto (Play, pallino, clic): l'indice
+// sul percorso lo ha già messo chi l'ha chiesta, e quando la foto arriva non va rimesso indietro.
+function gestisciPosizione(posIn, sorgente, opz) {
     let pos = posIn;
     if (!pos) return;
 
     if (currentRoutePath.length > 0 && !allowFreeMovement) {
-        let closestPoint = trovaPuntoPiuVicinoSulPercorso(pos);
+        let closestPoint = trovaPuntoPiuVicinoSulPercorso(pos, !!(opz && opz.tieniIndice));
         if (closestPoint) pos = closestPoint;
     }
 
@@ -533,8 +535,8 @@ function gestisciPosizione(posIn, sorgente) {
 
         markerGiallo.addListener("drag", (event) => {
             if (currentRoutePath.length > 0) {
-                let closest = trovaPuntoPiuVicinoSulPercorso(event.latLng);
-                if (closest) {
+                let closest = trovaPuntoPiuVicinoSulPercorso(event.latLng, true);
+                if (closest && google.maps.geometry.spherical.computeDistanceBetween(event.latLng, closest) <= DISTANZA_AGGANCIO_M) {
                     markerGiallo.setPosition(closest);
                     isUpdatingFromMap = true;
                     setFotoPos(closest);
@@ -544,18 +546,10 @@ function gestisciPosizione(posIn, sorgente) {
             }
         });
 
+        // Dove lo si lascia, lì si è: come con un clic sulla mappa (vicino al percorso si aggancia, lontano si va liberi)
         markerGiallo.addListener("dragend", (event) => {
             isDraggingYellowMarker = false;
-            let target = event.latLng;
-            if (currentRoutePath.length > 0) {
-                target = trovaPuntoPiuVicinoSulPercorso(event.latLng);
-            }
-            if (target) {
-                isUpdatingFromMap = true;
-                setFotoPos(target, { forza: true });
-                isUpdatingFromMap = false;
-                aggiornaIndicePercorsoPiuVicino(target);
-            }
+            if (event && event.latLng) vaiAlPunto(event.latLng);
         });
     } else {
         if (!isDraggingYellowMarker) markerGiallo.setPosition(pos);
@@ -1202,7 +1196,7 @@ async function eseguiMapillaryVaA(latLng) {
             mlySequenza = img.sequenza || null;
             if (img.lontana) mostraMessaggioFoto('Foto più vicina: a circa ' + Math.round(img.distanza) + ' m.');
             else nascondiMessaggioFoto();
-            gestisciPosizione(latLng, 'mapillary');
+            gestisciPosizione(latLng, 'mapillary', { tieniIndice: true });
             return;
         } catch (e) {
             errore = e;
@@ -1229,7 +1223,7 @@ async function eseguiMapillaryVaA(latLng) {
         }
     }
     mostraMessaggioFoto(motivo + (fallbackGoogle ? '' : ' Attiva «Se Mapillary non ha foto, usa Google» per ripiegare su Google.'));
-    gestisciPosizione(latLng, 'mapillary');
+    gestisciPosizione(latLng, 'mapillary', { tieniIndice: true });
     if (errore && errore.tokenKo) {
         fonteFoto = 'google';
         lsSet('molmentet_fonte', 'google');
@@ -1592,7 +1586,7 @@ function vaiAlPunto(latLng) {
     if (currentRoutePath.length > 0) {
         const vicino = trovaPuntoPiuVicinoSulPercorso(latLng);
         const dist = vicino ? google.maps.geometry.spherical.computeDistanceBetween(latLng, vicino) : Infinity;
-        if (vicino && dist <= 150) {
+        if (vicino && dist <= DISTANZA_AGGANCIO_M) {
             allowFreeMovement = false;
             isUpdatingFromMap = true;
             setFotoPos(vicino, { forza: true });
@@ -1706,9 +1700,14 @@ async function mostraAnteprimaStreetView(targetPos) {
     infoWindowHover.open(map, markerHover);
 }
 
-function trovaPuntoPiuVicinoSulPercorso(targetPos) {
+// Entro questa distanza dal percorso un clic o il pallino si agganciano al percorso; oltre, si va liberi.
+const DISTANZA_AGGANCIO_M = 150;
+
+// Punto del percorso più vicino. Di norma mette anche l'indice del percorso lì; con senzaIndice no.
+function trovaPuntoPiuVicinoSulPercorso(targetPos, senzaIndice) {
     if (!currentRoutePath || currentRoutePath.length === 0) return null;
     let closestPoint = currentRoutePath[0];
+    let closestIndex = 0;
     let minDistance = Infinity;
 
     for (let i = 0; i < currentRoutePath.length; i++) {
@@ -1716,9 +1715,10 @@ function trovaPuntoPiuVicinoSulPercorso(targetPos) {
         if (dist < minDistance) {
             minDistance = dist;
             closestPoint = currentRoutePath[i];
-            currentPathIndex = i;
+            closestIndex = i;
         }
     }
+    if (!senzaIndice) currentPathIndex = closestIndex;
     return closestPoint;
 }
 
