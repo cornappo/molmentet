@@ -711,7 +711,7 @@ function impostaFonteFoto(f, opz) {
     if (f === fonteFoto && !opz.forza) return;
     const era3D = fonteFoto === '3d';
     if (f === '3d' && !era3D) fontePrima3D = fonteFoto;
-    if (f !== '3d') sostituto3D = false;      // chi sceglie le foto a mano ha deciso lui
+    if (f !== '3d') { sostituto3D = false; non3DTornareDa = null; }      // chi sceglie le foto a mano ha deciso lui
     fonteFoto = f;
     // La vista 3D non si ricorda per la prossima volta: all'avvio si riparte dalle foto
     if (f !== '3d') lsSet('molmentet_fonte', f);
@@ -1008,6 +1008,7 @@ function avviaPlay3D() {
         if (r.fine) {
             fermaRiproduzione();
             mostraMessaggio(r.strada ? 'La strada finisce qui.' : (r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.'), 4000);
+            segnalaFineStrada();
         }
     }, 100);
 }
@@ -1026,7 +1027,7 @@ async function vista3dPuoPartire() {
     try { await window.vista3d.prepara(); return true; } catch (e) { return false; }
 }
 
-function avviaSostituto3D(latLng, dir) {
+function avviaSostituto3D(latLng, dir, messaggio) {
     const eraPlay = isPlaying;
     fontePrima3D = fonteFoto === '3d' ? fontePrima3D : fonteFoto;
     sostituto3D = true;
@@ -1034,7 +1035,7 @@ function avviaSostituto3D(latLng, dir) {
     ultimaSonda3D = { t: Date.now(), lat: latLng.lat(), lng: latLng.lng() };
     fermaRiproduzione();
     aggiornaUIFoto();
-    mostraMessaggio('Qui Mapillary non ha foto: passo al 3D ricostruito.', 4500);
+    mostraMessaggio(messaggio || 'Qui Mapillary non ha foto: passo al 3D ricostruito.', 4500);
     entra3D(latLng, dir).then(() => {
         // Se si stava riproducendo il percorso, si continua da soli nel 3D (il conto delle pause non riparte)
         if (eraPlay && fonteFoto === '3d' && !isPlaying) avviaPlay3D();
@@ -1060,9 +1061,31 @@ function tornaAlleFoto(latLng) {
     });
 }
 
+// «Inverti senso» con una foto non a 360° e nessuna foto che guardi nell'altro senso: si passa al 3D, rivolto
+// dall'altra parte, e per i prossimi 150 m non si torna alle foto (guarderebbero ancora nel verso sbagliato).
+const NON_TORNARE_ALLE_FOTO_M = 150;
+let non3DTornareDa = null;
+async function passaAl3DInversione(dir) {
+    if (!(await vista3dPuoPartire())) return false;
+    const pos = posizioneCorrente();
+    if (!pos) return false;
+    non3DTornareDa = { lat: pos.lat(), lng: pos.lng() };
+    avviaSostituto3D(pos, dir, 'Nessuna foto nell\'altro senso: passo al 3D, rivolto dall\'altra parte.');
+    return true;
+}
+
+// Fine della strada (o del percorso): il pulsante «Inverti senso» compare da solo (comandi.js)
+function segnalaFineStrada() {
+    if (typeof window.comandiFineStrada === 'function') window.comandiFineStrada();
+}
+
 // Nel 3D, camminando: ogni tanto si guarda se Mapillary ha di nuovo foto qui
 async function sondaFoto3D(lat, lng) {
     if (!sostituto3D || fonteFoto !== '3d' || sondaInCorso3D || !mlyToken || !window.vista3d) return;
+    if (non3DTornareDa) {
+        if (window.vista3d._pure.distM(non3DTornareDa, { lat: lat, lng: lng }) < NON_TORNARE_ALLE_FOTO_M) return;
+        non3DTornareDa = null;
+    }
     const ora = Date.now();
     const u = ultimaSonda3D;
     if (u.lat != null && (ora - u.t < SONDA_3D_MS || window.vista3d._pure.distM(u, { lat: lat, lng: lng }) < SONDA_3D_METRI)) return;
@@ -1678,6 +1701,7 @@ async function passoLibero(verso, opz) {
                     return true;
                 }
                 if (!opz.silenzioso) mostraMessaggio(verso > 0 ? 'Davanti la strada finisce.' : 'Dietro la strada finisce.', 3500);
+                segnalaFineStrada();
                 return false;
             }
         }
@@ -1706,6 +1730,7 @@ async function passoLibero(verso, opz) {
             return true;
         }
         if (!opz.silenzioso) mostraMessaggio(verso > 0 ? 'Davanti non ci sono altre foto.' : 'Dietro non ci sono altre foto.', 3500);
+        segnalaFineStrada();
         return false;
     } catch (e) {
         mostraMessaggio((e && e.userMsg) || 'Non riesco a muovermi.', 4500);

@@ -246,7 +246,12 @@
                     const p = d + sc / 60 * 25 + penalitaData(f);
                     if (p < punti) { punti = p; migliore = fotoDaElenco(f, g.coordinates[1], g.coordinates[0], d); }
                 }
-                if (!migliore) { avviso('Qui non ci sono foto nell\'altro senso di marcia.'); return; }
+                if (!migliore) {
+                    // Con le strade: si va al 3D, rivolto dall'altra parte (sempre che il 3D possa partire)
+                    if (typeof stradeAttive === 'function' && stradeAttive() && typeof passaAl3DInversione === 'function' && await passaAl3DInversione(dir)) return;
+                    avviso('Qui non ci sono foto nell\'altro senso di marcia.');
+                    return;
+                }
                 await vaiAFoto(migliore, dir, 1);
             } catch (e) {
                 mostraMessaggio((e && e.userMsg) || 'Non riesco a girarmi.', 3500);
@@ -267,6 +272,7 @@
         if (r.fine) {
             avviso(r.strada ? 'La strada finisce qui.' : (r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.'));
             vel *= 0.4;
+            window.comandiFineStrada();
         }
         resto3D += Math.abs(metri);
         while (resto3D >= METRI_PER_PASSO_3D) {
@@ -289,6 +295,7 @@
             if (currentPathIndex === prima) {
                 avviso(verso > 0 ? 'Sei arrivato in fondo al percorso.' : 'Sei all\'inizio del percorso.');
                 vel *= 0.4;
+                window.comandiFineStrada();
             } else {
                 window.animaAvanzamento(verso);
                 contaPasso();
@@ -299,6 +306,7 @@
         if (r === false) {
             avviso(verso > 0 ? 'Davanti non ci sono altre foto: gira o torna indietro.' : 'Dietro non ci sono altre foto.');
             vel *= 0.4;
+            window.comandiFineStrada();
         } else if (r === true) {
             contaPasso();
         }
@@ -510,6 +518,7 @@
     document.addEventListener('vista3d-direzione', (e) => {
         if (fotoVisibile === '3d') {
             aggiornaFreccia(e.detail);
+            if (Math.abs(diffFirmata(e.detail, bearingVista)) > 1) segnaMovimento(false);     // ci si sta girando
             bearingVista = e.detail;
             richiediPosiziona();
         }
@@ -518,6 +527,7 @@
     window.comandiViewerPronto = function (v) {
         v.on('bearing', (e) => {
             if (e && typeof e.bearing === 'number') {
+                if (Math.abs(diffFirmata(e.bearing, bearingVista)) > 1) segnaMovimento(false);     // ci si sta girando
                 bearingVista = e.bearing;
                 aggiornaFreccia(e.bearing);
                 richiediPosiziona();
@@ -542,7 +552,19 @@
     // Il pallino si è mosso (passo, clic, trascinamento, 3D): le frecce delle strade si rifanno da qui.
     // Mentre si cammina nel 3D il pallino cambia di continuo: al massimo un conto ogni 350 ms.
     let timerPos = null;
+    let ultimaPosInverti = null;
     window.comandiPosizioneCambiata = function () {
+        // Ci si è mossi davvero (più di mezzo metro)? Serve al pulsante «Inverti senso»
+        try {
+            const p = posizioneCorrente();
+            if (p) {
+                const q = { lat: p.lat(), lng: p.lng() };
+                if (!ultimaPosInverti || distanzaM(ultimaPosInverti.lat, ultimaPosInverti.lng, q.lat, q.lng) > 0.5) {
+                    ultimaPosInverti = q;
+                    segnaMovimento(true);
+                }
+            }
+        } catch (e) { /* ignorato */ }
         if (fotoVisibile !== 'mapillary' && fotoVisibile !== '3d') return;
         if (timerPos) return;
         timerPos = setTimeout(() => { timerPos = null; aggiornaBivi(); }, 350);
@@ -1038,8 +1060,67 @@
         document.addEventListener('keydown', (e) => { if (!e.repeat) riprendi(); }, true);
     }
 
+    /* ---------------- «Inverti senso»: compare da solo quando si è fermi o la strada finisce ---------------- */
+    // Per un po' (poi sparisce): quando si sta fermi da qualche secondo, o subito se davanti non si può più andare.
+    // Ricompare solo dopo un nuovo movimento (o una nuova fine strada). Toccandolo ci si volta (mezzo giro).
+    const FERMO_INVERTI_MS = 3500;        // fermi per tanto: compare
+    const DURATA_INVERTI_FERMO_MS = 8000;  // poi sparisce
+    const DURATA_INVERTI_FINE_MS = 12000;
+    let ultimoMovimento = Date.now();
+    let senzaUscita = false;               // davanti non si può andare
+    let invertiDa = 0;                     // da quando è visibile (0: no)
+    let invertiConsumato = false;          // è comparso ed è sparito: aspetta un nuovo movimento
+
+    function segnaMovimento(spostato) {
+        ultimoMovimento = Date.now();
+        if (spostato) senzaUscita = false;
+        invertiDa = 0;
+        invertiConsumato = false;
+        aggiornaInverti();
+    }
+
+    window.comandiFineStrada = function () {
+        senzaUscita = true;
+        invertiConsumato = false;
+        aggiornaInverti();
+    };
+
+    function motivoInverti() {
+        if (!pronto() || typeof stradeAttive !== 'function' || !stradeAttive()) return null;   // senza strade si fa come prima
+        if (fotoVisibile !== 'mapillary' && fotoVisibile !== '3d') return null;
+        if (inPausa || isPlaying || timer) return null;                                          // si sta già camminando
+        if (senzaUscita) return 'fine';
+        return Date.now() - ultimoMovimento > FERMO_INVERTI_MS ? 'fermo' : null;
+    }
+
+    function aggiornaInverti() {
+        const area = $('foto-area');
+        if (!area) return;
+        const motivo = motivoInverti();
+        let mostra = false;
+        if (!motivo) {
+            invertiDa = 0;
+        } else if (!invertiConsumato) {
+            const ora = Date.now();
+            if (!invertiDa) invertiDa = ora;
+            mostra = ora - invertiDa < (motivo === 'fine' ? DURATA_INVERTI_FINE_MS : DURATA_INVERTI_FERMO_MS);
+            if (!mostra) invertiConsumato = true;
+        }
+        area.classList.toggle('mostra-inverti', mostra);
+    }
+
+    function iniziaInverti() {
+        const b = $('btn-inverti');
+        if (b) b.addEventListener('click', () => {
+            segnaMovimento(true);     // sparisce
+            mezzoGiro();
+        });
+        setInterval(aggiornaInverti, 500);
+    }
+
     function init() {
         iniziaPausa();
+        iniziaInverti();
         iniziaJoystick();
         iniziaPulsanti();
         iniziaTastiera();
