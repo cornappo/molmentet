@@ -531,6 +531,8 @@ function gestisciPosizione(posIn, sorgente, opz) {
         markerGiallo.addListener("dragstart", () => {
             isDraggingYellowMarker = true;
             fermaRiproduzione();
+            pallinoPrima = markerGiallo.getPosition();      // se qui attorno non ci sono strade, il pallino torna lì
+            precaricaStrade(pallinoPrima);
         });
 
         markerGiallo.addListener("drag", (event) => {
@@ -542,8 +544,12 @@ function gestisciPosizione(posIn, sorgente, opz) {
                     setFotoPos(closest);
                     isUpdatingFromMap = false;
                     aggiornaIndicePercorsoPiuVicino(closest);
+                    mostraArrivo(null);
+                    return;
                 }
             }
+            // Senza percorso (o lontano da esso): un punto ciano mostra la strada dove il pallino atterrerà
+            mostraArrivoStrade(event.latLng);
         });
 
         // Dove lo si lascia, lì si è: come con un clic sulla mappa (vicino al percorso si aggancia, lontano si va liberi)
@@ -1771,12 +1777,89 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 /* ===== Mappa: tocco/clic per portare la foto in un punto ===== */
-function vaiAlPunto(latLng) {
+/* Il pallino e il tocco sulla mappa vanno sempre su una strada di OpenStreetMap: quella più vicina, entro 300 m.
+   Se lì attorno non c'è nessuna strada il pallino resta dov'era. Se le strade non sono disponibili
+   (Overpass giù, interruttore spento) si fa come prima: la foto va dove si è toccato. */
+const AGGANCIO_STRADE_M = 300;
+let aggancioSeq = 0;
+let markerArrivo = null;            // punto ciano: dove atterra il pallino mentre lo si trascina
+let ultimoPrecarico = 0;
+let pallinoPrima = null;            // dov'era il pallino quando si è cominciato a trascinarlo
+
+// Punto ciano sulla mappa (null lo toglie).
+function mostraArrivo(p) {
+    if (!p) { if (markerArrivo && markerArrivo.setMap) markerArrivo.setMap(null); return; }
+    if (!markerArrivo) {
+        markerArrivo = new google.maps.Marker({
+            position: p,
+            map: map,
+            clickable: false,
+            zIndex: 1000,
+            icon: {
+                path: google.maps.SymbolPath.CIRCLE,
+                scale: 9,
+                fillColor: "#00e5ff",
+                fillOpacity: 0.95,
+                strokeColor: "#ffffff",
+                strokeWeight: 2
+            },
+            title: "Qui atterra il pallino"
+        });
+    } else {
+        markerArrivo.setPosition(p);
+        markerArrivo.setMap(map);
+    }
+}
+
+// Scarica in anticipo le strade attorno al pallino (al massimo una richiesta ogni 0,7 s; chi chiede lo stesso posto aspetta la stessa risposta).
+function precaricaStrade(latLng) {
+    if (!stradeAttive() || !latLng || Date.now() - ultimoPrecarico < 700) return;
+    ultimoPrecarico = Date.now();
+    try {
+        const p = window.stradeOSM.carica(latLng.lat(), latLng.lng());
+        if (p && p.catch) p.catch(() => {});
+    } catch (e) { /* si farà al rilascio */ }
+}
+
+// Mentre si trascina: il punto ciano va sulla strada più vicina (se le strade qui attorno sono già in memoria).
+function mostraArrivoStrade(latLng) {
+    if (!stradeAttive() || !latLng) { mostraArrivo(null); return; }
+    const SO = window.stradeOSM;
+    const lat = latLng.lat(), lng = latLng.lng();
+    const g = SO.grafoInMemoria ? SO.grafoInMemoria(lat, lng) : null;
+    if (!g) { precaricaStrade(latLng); mostraArrivo(null); return; }
+    const s = SO.aggancia(g, lat, lng, AGGANCIO_STRADE_M);
+    mostraArrivo(s ? new google.maps.LatLng(s.lat, s.lng) : null);
+}
+
+// La strada più vicina a latLng, entro AGGANCIO_STRADE_M:
+// { stato: 'ok', lat, lng } | { stato: 'nessuna' } (strade note, nessuna vicina) | { stato: 'nondisp' } (strade non disponibili).
+async function agganciaStradaVicina(latLng) {
+    if (!stradeAttive() || !latLng) return { stato: 'nondisp' };
+    const SO = window.stradeOSM;
+    const lat = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
+    const lng = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+    let g = null;
+    try { g = await SO.carica(lat, lng); } catch (e) { g = null; }
+    if (!g) return { stato: 'nondisp' };
+    let s = SO.aggancia(g, lat, lng, AGGANCIO_STRADE_M);
+    if (!s) {
+        // Lo scarico in memoria può non arrivare a 300 m da qui: prima di dire «nessuna strada» se ne fa uno centrato sul punto
+        let g2 = null;
+        try { g2 = await SO.carica(lat, lng, { centrato: true }); } catch (e) { g2 = null; }
+        if (!g2) return { stato: 'nondisp' };
+        s = SO.aggancia(g2, lat, lng, AGGANCIO_STRADE_M);
+    }
+    return s ? { stato: 'ok', lat: s.lat, lng: s.lng } : { stato: 'nessuna' };
+}
+
+async function vaiAlPunto(latLng) {
     fermaRiproduzione();
     if (currentRoutePath.length > 0) {
         const vicino = trovaPuntoPiuVicinoSulPercorso(latLng);
         const dist = vicino ? google.maps.geometry.spherical.computeDistanceBetween(latLng, vicino) : Infinity;
         if (vicino && dist <= DISTANZA_AGGANCIO_M) {
+            mostraArrivo(null);
             allowFreeMovement = false;
             isUpdatingFromMap = true;
             setFotoPos(vicino, { forza: true });
@@ -1784,9 +1867,24 @@ function vaiAlPunto(latLng) {
             return;
         }
     }
+    const mio = ++aggancioSeq;
+    let a = { stato: 'nondisp' };
+    try { a = await agganciaStradaVicina(latLng); } catch (e) { a = { stato: 'nondisp' }; }
+    if (mio !== aggancioSeq) return;           // nel frattempo c'è stato un altro tocco o un altro rilascio: conta l'ultimo
+    mostraArrivo(null);
+    const prima = pallinoPrima;
+    pallinoPrima = null;
+    if (a.stato === 'nessuna') {
+        const qui = prima || posizioneCorrente();
+        if (markerGiallo && markerGiallo.setPosition && qui) markerGiallo.setPosition(qui);
+        mostraMessaggio('Qui non ci sono strade.', 3500);
+        return;
+    }
+    const dest = a.stato === 'ok' ? new google.maps.LatLng(a.lat, a.lng) : latLng;
     allowFreeMovement = true;
+    if (a.stato === 'ok' && markerGiallo && markerGiallo.setPosition && !isDraggingYellowMarker) markerGiallo.setPosition(dest);
     isUpdatingFromMap = true;
-    setFotoPos(latLng, { forza: true });
+    setFotoPos(dest, { forza: true });
     isUpdatingFromMap = false;
 }
 
