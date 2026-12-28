@@ -563,6 +563,7 @@ function gestisciPosizione(posIn, sorgente, opz) {
     if (sorgente === 'google' && currentRoutePath.length > 0 && !allowFreeMovement) {
         allineaStreetViewAllaStrada(pos);
     }
+    if (typeof window.comandiPosizioneCambiata === 'function') window.comandiPosizioneCambiata();
 }
 
 /* ===== Foto della strada: Google o Mapillary ===== */
@@ -579,7 +580,7 @@ function setFotoPos(latLng, opz) {
         panorama.setPosition(latLng);
         return;
     }
-    mapillaryVaA(latLng);
+    mapillaryVaA(latLng, opz);
 }
 
 // Budget delle foto Google finito: se c'è Mapillary si passa lì, altrimenti ci si ferma.
@@ -710,7 +711,7 @@ function impostaFonteFoto(f, opz) {
     if (f === fonteFoto && !opz.forza) return;
     const era3D = fonteFoto === '3d';
     if (f === '3d' && !era3D) fontePrima3D = fonteFoto;
-    if (f !== '3d') sostituto3D = false;      // chi sceglie le foto a mano ha deciso lui
+    if (f !== '3d') { sostituto3D = false; non3DTornareDa = null; }      // chi sceglie le foto a mano ha deciso lui
     fonteFoto = f;
     // La vista 3D non si ricorda per la prossima volta: all'avvio si riparte dalle foto
     if (f !== '3d') lsSet('molmentet_fonte', f);
@@ -757,15 +758,139 @@ function cambiaFonteFoto() {
     }
 }
 
+/* ===== Strade di OpenStreetMap: frecce e passi nascono da qui, la foto o il 3D stanno sotto ===== */
+// Le frecce, i passi avanti e indietro, il Play senza percorso e il cammino nel 3D seguono le strade possibili
+// di OpenStreetMap, come se Mapillary non esistesse. Sotto compare la foto se c'è, altrimenti il 3D, altrimenti
+// niente: si cammina lo stesso. Se le strade non si riescono a scaricare l'app fa come prima (foto vicine).
+// Interruttore: localStorage molmentet_strade = '0' (o window.STRADE_OSM = false).
+const PASSO_STRADA_M = 12;
+let mlyHeadingProssimo;             // direzione di marcia con cui scegliere la foto del prossimo setFotoPos
+let ultimoPassoConStrade = false;
+let guida3D = [];                   // tratto di strada attorno alla vista 3D, per camminarci sopra
+let guida3DSeq = 0;
+let ultimaGuida3D = 0;
+let guida3DAvantiM = 0;             // quanta strada c'è davanti, nel tratto preparato
+
+function stradeAttive() {
+    return !!(window.stradeOSM && window.STRADE_OSM !== false && lsGet('molmentet_strade') !== '0');
+}
+
+// Strade attorno a un punto e punto delle strade più vicino (entro 40 m): { g, snap } oppure null.
+async function stradeQui(latLng) {
+    if (!stradeAttive() || !latLng) return null;
+    const lat = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
+    const lng = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+    let g = null;
+    try { g = await window.stradeOSM.carica(lat, lng); } catch (e) { g = null; }
+    if (!g) return null;
+    const snap = window.stradeOSM.aggancia(g, lat, lng, 40);
+    return snap ? { g: g, snap: snap } : null;
+}
+window.stradeQui = stradeQui;
+
+// Un passo di PASSO_STRADA_M lungo la strada. verso: 1 avanti, -1 indietro (rispetto a dove si guarda).
+// opz.dir: direzione di marcia; opz.freccia: una direzione scelta con una freccia.
+// Ritorna true (fatto), false (di là la strada non va o è finita) o undefined (strade non disponibili: si fa come prima).
+async function passoStrada(verso, opz) {
+    opz = opz || {};
+    const q = await stradeQui(posizioneCorrente());
+    if (!q) return undefined;
+    const SO = window.stradeOSM;
+    const lista = SO.direzioni(q.g, q.snap);
+    if (!lista.length) return undefined;
+    let d;
+    if (opz.freccia) {
+        d = SO.scegliDirezione(lista, opz.freccia.dir, 40);      // la freccia può essere un po' vecchia: si rifà il conto da qui
+    } else {
+        let dir = opz.dir;
+        if (dir == null) {
+            const sg = await direzioneSguardo();
+            dir = sg != null ? sg : (ultimaMarcia != null ? ultimaMarcia : 0);
+        }
+        if (verso < 0) dir = (dir + 180) % 360;
+        d = SO.scegliDirezione(lista, dir, 100);
+    }
+    if (!d) return false;
+    const r = SO.passo(q.g, d, PASSO_STRADA_M);
+    if (SO.distM({ lat: q.snap.lat, lng: q.snap.lng }, r) < 1.5) return false;
+    ultimaMarcia = r.marcia;
+    const nuova = new google.maps.LatLng(r.lat, r.lng);
+    if (currentRoutePath.length > 0) allowFreeMovement = true;     // si è lasciato il percorso: guidano le strade
+    // il pallino e la mappa vanno subito, anche se la foto tarda o non c'è: si cammina lo stesso
+    if (markerGiallo && markerGiallo.setPosition && !isDraggingYellowMarker) markerGiallo.setPosition(nuova);
+    if (map && map.setCenter) map.setCenter(nuova);
+    isUpdatingFromMap = true;
+    setFotoPos(nuova, { forza: true, dir: r.marcia });
+    isUpdatingFromMap = false;
+    return true;
+}
+
+// Tocco su una freccia delle strade
+async function passoFreccia(d) {
+    if (passoInCorso || !d) return;
+    passoInCorso = true;
+    try {
+        if (isPlaying) fermaRiproduzione();
+        if (fotoVisibile === '3d') {
+            await preparaGuida3D(window.vista3d.posizione(), null, d);
+            if (typeof animaAvanzamento === 'function') animaAvanzamento(1);
+            return;
+        }
+        const s = await passoStrada(1, { freccia: d });
+        if (s) { if (typeof animaAvanzamento === 'function') animaAvanzamento(1); }
+        else if (s === false) mostraMessaggio('Da qui non si può andare in quella direzione.', 3000);
+    } catch (e) {
+        mostraMessaggio((e && e.userMsg) || 'Non riesco a muovermi.', 3500);
+    } finally {
+        passoInCorso = false;
+    }
+}
+window.passoFreccia = passoFreccia;
+
+// Il tratto di strada attorno alla vista 3D (da 200 m dietro a 400 m avanti, nella direzione data),
+// per camminarci sopra: gli incroci si passano dritti, per svoltare si tocca la freccia.
+// freccia: una direzione scelta con una freccia (si svolta lì).
+async function preparaGuida3D(pos, dir, freccia) {
+    if (!stradeAttive() || !pos || !window.vista3d) return;
+    const mio = ++guida3DSeq;
+    ultimaGuida3D = Date.now();
+    const q = await stradeQui(pos);
+    if (mio !== guida3DSeq) return;
+    if (!q) { guida3D = []; return; }
+    const SO = window.stradeOSM;
+    const lista = SO.direzioni(q.g, q.snap);
+    if (!lista.length) { guida3D = []; return; }
+    const guarda = typeof dir === 'number' ? dir : window.vista3d.direzione();
+    const d = freccia ? SO.scegliDirezione(lista, freccia.dir, 40) : SO.scegliDirezione(lista, guarda, 100);
+    // In fondo a una strada che finisce, guardando oltre la fine: si resta sul tratto che c'è (non si esce dalla strada)
+    if (!d) { guida3DAvantiM = 0; return; }
+    const tr = SO.tratto(q.g, d, 400, 200, 8);
+    if (tr.punti.length < 2) { guida3D = []; return; }
+    guida3D = tr.punti.map((p) => new google.maps.LatLng(p.lat, p.lng));
+    // la vista si rimette sulla strada, rivolta in avanti
+    const i = Math.min(tr.i, tr.punti.length - 2);
+    const a = tr.punti[i], b = tr.punti[i + 1];
+    guida3DAvantiM = 0;
+    for (let k = i; k < tr.punti.length - 1; k++) guida3DAvantiM += SO.distM(tr.punti[k], tr.punti[k + 1]);
+    window.vista3d.vaiA(a.lat, a.lng, SO.rotta(a, b), {});
+    sincronizza3D({ lat: a.lat, lng: a.lng }, { centra: false });
+}
+
+// Il percorso su cui cammina il 3D: quello vero, o il tratto di strada, o niente (si va dritti)
+function percorsoGuida3D() {
+    if (inModoPercorso3D()) return currentRoutePath;
+    return guida3D.length > 1 ? guida3D : null;
+}
+
 /* ===== Vista 3D ricostruita (vista3d.js): terreno ed edifici, non foto ===== */
 // Si vede solo dove Mapillary non ha foto: l'app ci passa da sola e torna alle foto appena ci sono di nuovo.
 // La navigazione segue la mappa: con un percorso si va lungo il percorso, senza si va dritti dove si guarda.
 const METRI_PER_PASSO_3D = 10;     // la pausa conta un «passo» ogni 10 metri
 let ultimoCentro3D = 0;
 
-async function entra3D(p) {
+async function entra3D(p, dirData) {
     if (!window.vista3d) { mostraMessaggio('La vista 3D non si è caricata: ricarica la pagina.', 6000); return; }
-    const dir = await direzioneSguardo();
+    const dir = typeof dirData === 'number' ? dirData : await direzioneSguardo();
     if (fonteFoto !== '3d') return;            // nel frattempo si è cambiato idea
     mostraFoto3D();
     window.vista3d.attiva(true);
@@ -794,6 +919,11 @@ function vaiA3D(latLng, opz) {
     const lng = typeof pos.lng === 'function' ? pos.lng() : pos.lng;
     window.vista3d.vaiA(lat, lng, dir, { subito: !!opz.subito });
     sincronizza3D({ lat: lat, lng: lng }, { centra: !isUpdatingFromMap });
+    // senza percorso, camminano sulle strade di OpenStreetMap: si prepara il tratto di strada qui
+    if (!inModoPercorso3D()) {
+        guida3D = [];
+        preparaGuida3D({ lat: lat, lng: lng }, typeof dir === 'number' ? dir : window.vista3d.direzione());
+    }
 }
 
 // Velocità di base (metri al secondo) con il joystick a fondo scala normale: dipende dal mezzo del percorso
@@ -811,8 +941,23 @@ function muovi3D(metri) {
     if (inModoPercorso3D()) {
         r = window.vista3d.muoviSuPercorso(currentRoutePath, metri);
         if (r) r.estremo = (r.i === 0 && r.f === 0) ? 'inizio' : 'fondo';
+    } else if (guida3D.length > 1) {
+        r = window.vista3d.muoviSuPercorso(guida3D, metri);
+        if (r) {
+            r.estremo = (r.i === 0 && r.f === 0) ? 'inizio' : 'fondo';
+            r.strada = true;
+            // vicino a un'estremità del tratto (o fuori strada) se ne prepara uno nuovo, prima di restare senza
+            const verso = window.vista3d.senso() * (metri >= 0 ? 1 : -1);
+            const rimasti = verso > 0 ? guida3D.length - 1 - r.i : r.i;
+            if ((rimasti < 8 || r.fine) && Date.now() - ultimaGuida3D > 1500) preparaGuida3D({ lat: r.lat, lng: r.lng }, window.vista3d.direzione());
+            if (r.fine && guida3DAvantiM > 30 && Date.now() - ultimaGuida3D < 1500) r.fine = false;   // si sta preparando il tratto dopo
+        }
     } else {
         r = window.vista3d.muoviLibero(metri);
+        if (stradeAttive() && Date.now() - ultimaGuida3D > 1500) {
+            const p = window.vista3d.posizione();
+            if (p) preparaGuida3D(p, window.vista3d.direzione());
+        }
     }
     if (r) sincronizza3D(r);
     return r;
@@ -839,6 +984,7 @@ function sincronizza3D(r, opz) {
         map.setCenter(pos);
     }
     if (sostituto3D) sondaFoto3D(r.lat, r.lng);
+    if (typeof window.comandiPosizioneCambiata === 'function') window.comandiPosizioneCambiata();
 }
 
 // Riproduzione automatica nel 3D: si va da soli a velocità di base, con la stessa pausa a distanza
@@ -861,7 +1007,8 @@ function avviaPlay3D() {
         if (!r) { fermaRiproduzione(); return; }
         if (r.fine) {
             fermaRiproduzione();
-            mostraMessaggio(r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.', 4000);
+            mostraMessaggio(r.strada ? 'La strada finisce qui.' : (r.estremo === 'inizio' ? 'Sei all\'inizio del percorso.' : 'Sei arrivato in fondo al percorso.'), 4000);
+            segnalaFineStrada();
         }
     }, 100);
 }
@@ -880,7 +1027,7 @@ async function vista3dPuoPartire() {
     try { await window.vista3d.prepara(); return true; } catch (e) { return false; }
 }
 
-function avviaSostituto3D(latLng) {
+function avviaSostituto3D(latLng, dir, messaggio) {
     const eraPlay = isPlaying;
     fontePrima3D = fonteFoto === '3d' ? fontePrima3D : fonteFoto;
     sostituto3D = true;
@@ -888,8 +1035,8 @@ function avviaSostituto3D(latLng) {
     ultimaSonda3D = { t: Date.now(), lat: latLng.lat(), lng: latLng.lng() };
     fermaRiproduzione();
     aggiornaUIFoto();
-    mostraMessaggio('Qui Mapillary non ha foto: passo al 3D ricostruito.', 4500);
-    entra3D(latLng).then(() => {
+    mostraMessaggio(messaggio || 'Qui Mapillary non ha foto: passo al 3D ricostruito.', 4500);
+    entra3D(latLng, dir).then(() => {
         // Se si stava riproducendo il percorso, si continua da soli nel 3D (il conto delle pause non riparte)
         if (eraPlay && fonteFoto === '3d' && !isPlaying) avviaPlay3D();
     });
@@ -904,6 +1051,7 @@ function tornaAlleFoto(latLng) {
     aggiornaUIFoto();
     mostraMessaggio('Ci sono di nuovo foto Mapillary: torno alle foto.', 3500);
     if (fonteFoto !== 'mapillary') return;
+    if (window.vista3d && !currentRoutePath.length) mlyHeadingProssimo = window.vista3d.direzione();   // la foto guarda dove si guardava nel 3D
     eseguiMapillaryVaA(latLng).then(() => {
         if (eraPlay && fonteFoto === 'mapillary' && !isPlaying) {
             const tenuti = passiAuto;
@@ -913,9 +1061,31 @@ function tornaAlleFoto(latLng) {
     });
 }
 
+// «Inverti senso» con una foto non a 360° e nessuna foto che guardi nell'altro senso: si passa al 3D, rivolto
+// dall'altra parte, e per i prossimi 150 m non si torna alle foto (guarderebbero ancora nel verso sbagliato).
+const NON_TORNARE_ALLE_FOTO_M = 150;
+let non3DTornareDa = null;
+async function passaAl3DInversione(dir) {
+    if (!(await vista3dPuoPartire())) return false;
+    const pos = posizioneCorrente();
+    if (!pos) return false;
+    non3DTornareDa = { lat: pos.lat(), lng: pos.lng() };
+    avviaSostituto3D(pos, dir, 'Nessuna foto nell\'altro senso: passo al 3D, rivolto dall\'altra parte.');
+    return true;
+}
+
+// Fine della strada (o del percorso): il pulsante «Inverti senso» compare da solo (comandi.js)
+function segnalaFineStrada() {
+    if (typeof window.comandiFineStrada === 'function') window.comandiFineStrada();
+}
+
 // Nel 3D, camminando: ogni tanto si guarda se Mapillary ha di nuovo foto qui
 async function sondaFoto3D(lat, lng) {
     if (!sostituto3D || fonteFoto !== '3d' || sondaInCorso3D || !mlyToken || !window.vista3d) return;
+    if (non3DTornareDa) {
+        if (window.vista3d._pure.distM(non3DTornareDa, { lat: lat, lng: lng }) < NON_TORNARE_ALLE_FOTO_M) return;
+        non3DTornareDa = null;
+    }
     const ora = Date.now();
     const u = ultimaSonda3D;
     if (u.lat != null && (ora - u.t < SONDA_3D_MS || window.vista3d._pure.distM(u, { lat: lat, lng: lng }) < SONDA_3D_METRI)) return;
@@ -1170,8 +1340,9 @@ function direzioneRottaIn(p) {
 }
 
 // Richiesta ritardata di 180 ms: durante il trascinamento conta solo l'ultima.
-function mapillaryVaA(latLng) {
+function mapillaryVaA(latLng, opz) {
     mlyUltimoTarget = latLng;
+    mlyHeadingProssimo = opz && typeof opz.dir === 'number' ? opz.dir : undefined;
     clearTimeout(mlyTimer);
     mlyTimer = setTimeout(() => eseguiMapillaryVaA(mlyUltimoTarget), 180);
 }
@@ -1179,7 +1350,10 @@ function mapillaryVaA(latLng) {
 async function eseguiMapillaryVaA(latLng) {
     if (!latLng) return;
     const mio = ++mlySeq;
-    const heading = direzioneRottaIn(latLng);
+    // con un percorso conta la direzione del percorso; altrimenti quella della strada su cui si sta camminando
+    let heading = direzioneRottaIn(latLng);
+    if (heading === undefined && mlyHeadingProssimo !== undefined) heading = mlyHeadingProssimo;
+    mlyHeadingProssimo = undefined;
     let img = null;
     let errore = null;
     try {
@@ -1218,7 +1392,7 @@ async function eseguiMapillaryVaA(latLng) {
     if (!errore && await vista3dPuoPartire()) {
         if (mio !== mlySeq) return;              // nel frattempo la richiesta è cambiata
         if (fonteFoto === 'mapillary') {
-            avviaSostituto3D(latLng);
+            avviaSostituto3D(latLng, heading);
             return;
         }
     }
@@ -1516,6 +1690,21 @@ async function passoLibero(verso, opz) {
     if (passoInCorso) return 'attesa';
     passoInCorso = true;
     try {
+        // Strade di OpenStreetMap: guidano loro, la foto (o il 3D) sta sotto. Senza strade si fa come prima.
+        ultimoPassoConStrade = false;
+        if (fotoVisibile === 'mapillary') {
+            const s = await passoStrada(verso, opz);
+            if (s !== undefined) {
+                ultimoPassoConStrade = true;
+                if (s) {
+                    if (typeof animaAvanzamento === 'function') animaAvanzamento(verso);
+                    return true;
+                }
+                if (!opz.silenzioso) mostraMessaggio(verso > 0 ? 'Davanti la strada finisce.' : 'Dietro la strada finisce.', 3500);
+                segnalaFineStrada();
+                return false;
+            }
+        }
         let dir;
         if (opz.dir != null) {
             dir = opz.dir;               // la riproduzione automatica tiene la direzione di marcia
@@ -1541,6 +1730,7 @@ async function passoLibero(verso, opz) {
             return true;
         }
         if (!opz.silenzioso) mostraMessaggio(verso > 0 ? 'Davanti non ci sono altre foto.' : 'Dietro non ci sono altre foto.', 3500);
+        segnalaFineStrada();
         return false;
     } catch (e) {
         mostraMessaggio((e && e.userMsg) || 'Non riesco a muovermi.', 4500);
@@ -1562,7 +1752,7 @@ function avviaCamminata() {
         primo = false;
         if (ris === false && isPlaying) {
             fermaRiproduzione();
-            mostraMessaggio('Fine della strada: davanti non ci sono altre foto.', 4000);
+            mostraMessaggio(ultimoPassoConStrade ? 'Fine della strada.' : 'Fine della strada: davanti non ci sono altre foto.', 4000);
         }
     }, 1500);
 }
