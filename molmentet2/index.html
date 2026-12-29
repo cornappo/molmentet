@@ -13,7 +13,13 @@
 <div id="mappa"></div>
 <div id="via" role="status"></div>
 <div id="stato" role="status"></div>
-<button id="centra" type="button">Torna qui</button>
+<button id="sx" class="lato" type="button" aria-label="Gira a sinistra"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20"/></svg></button>
+<button id="dx" class="lato" type="button" aria-label="Gira a destra"><svg viewBox="0 0 24 24"><path d="M9 4 L17 12 L9 20"/></svg></button>
+<div id="barra">
+  <button id="centra" type="button">Torna qui</button>
+  <button id="stop" type="button">Fermati</button>
+  <button id="inclina" type="button" aria-pressed="false">Guida inclinando</button>
+</div>
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
 <script src="strade-osm.js"></script>
 <script src="grafo.js"></script>

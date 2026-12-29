@@ -354,8 +354,8 @@
         'https://overpass.kumi.systems/api/interpreter'
     ];
     const TIPI = 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|track|path|footway|cycleway|bridleway|road|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link';
-    const RAGGIO_SCARICO_M = 300;
-    const RINNOVO_M = 130;            // si riscarica quando ci si allontana tanto dal centro dell'ultimo scarico
+    const RAGGIO_SCARICO_M = 600;
+    const RINNOVO_M = 300;            // si riscarica quando ci si allontana tanto dal centro dell'ultimo scarico
 
     function domanda(lat, lng, raggio) {
         return '[out:json][timeout:12];way(around:' + raggio + ',' + lat.toFixed(6) + ',' + lng.toFixed(6) + ')'

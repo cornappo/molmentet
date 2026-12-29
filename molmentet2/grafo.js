@@ -65,7 +65,7 @@
     // opz.fermaIncroci: ci si ferma esattamente sul primo incrocio. opz.oltreBordo(nodo): true se lì le strade non sono ancora scaricate.
     function avanza(g, st0, metri, opz) {
         opz = opz || {};
-        let st = { arco: st0.arco, f: st0.f, verso: st0.verso }, resto = metri, guardia = 0;
+        let st = { arco: st0.arco, f: st0.f, verso: st0.verso }, resto = metri, guardia = 0, svoltato = false;
         while (resto > 1e-6 && guardia++ < 5000) {
             const e = g.archi[st.arco];
             const manca = st.verso > 0 ? (1 - st.f) * e.len : st.f * e.len;
@@ -73,15 +73,55 @@
             resto -= manca;
             st.f = st.verso > 0 ? 1 : 0;
             const id = st.verso > 0 ? e.b : e.a;
+            if (opz.punti) opz.punti.push({ lat: nodo(g, id).lat, lng: nodo(g, id).lng });
             if (opz.oltreBordo && opz.oltreBordo(nodo(g, id))) return { st: st, fatti: metri - resto, stop: 'bordo' };
             const n = archiDi(g, id).length;
             if (n < 2) return { st: st, fatti: metri - resto, stop: 'fine' };
             if (n > 2 && opz.fermaIncroci) return { st: st, fatti: metri - resto, stop: 'incrocio' };
-            const i = prosegue(g, id, st.arco, rottaDi(g, st));
-            if (i == null) return { st: st, fatti: metri - resto, stop: 'incrocio' };
+            let i;
+            if (opz.svolta && !svoltato && opz.svolta.nodo === id && opz.svolta.arco !== st.arco) { i = opz.svolta.arco; svoltato = true; }
+            else i = prosegue(g, id, st.arco, rottaDi(g, st));
+            if (i == null) return { st: st, fatti: metri - resto, stop: 'incrocio', svoltato: svoltato };
             st = esciDa(g, i, id);
         }
-        return { st: st, fatti: metri - resto, stop: null };
+        return { st: st, fatti: metri - resto, stop: null, svoltato: svoltato };
+    }
+    // Gli incroci che si incontrano nei prossimi 'metri' tirando dritto: [{ nodo, dist, rotta, da, dritto, altri: [archi] }]
+    function incroci(g, st0, metri, oltreBordo) {
+        const fuori = [];
+        let st = st0, dist = 0, guardia = 0;
+        while (dist < metri && guardia++ < 100) {
+            const r = avanza(g, st, metri - dist, { fermaIncroci: true, oltreBordo: oltreBordo });
+            dist += r.fatti;
+            if (r.stop !== 'incrocio') break;
+            const id = r.st.verso > 0 ? g.archi[r.st.arco].b : g.archi[r.st.arco].a;
+            const h = rottaDi(g, r.st), dritto = prosegue(g, id, r.st.arco, h);
+            fuori.push({ nodo: id, dist: dist, rotta: h, da: r.st.arco, dritto: dritto, altri: archiDi(g, id).filter((i) => i !== r.st.arco && i !== dritto) });
+            if (dritto == null) break;
+            st = esciDa(g, dritto, id);
+        }
+        return fuori;
+    }
+    // La prossima svolta da un lato (1 = destra, -1 = sinistra) tra quegli incroci: { nodo, arco } o null.
+    // Da una strada si preferisce un'altra strada, se è vicina, all'attraversamento pedonale che la precede.
+    function svoltaDa(g, lista, lato) {
+        let ripiego = null;
+        for (const x of lista) {
+            const c = x.altri.map((i) => ({ i: i, a: lato * ((((direzione(g, esciDa(g, i, x.nodo)) - x.rotta) % 360) + 540) % 360 - 180) }))
+                .filter((k) => k.a > 15 && k.a < 170).sort((p, q) => Math.abs(p.a - 80) - Math.abs(q.a - 80));
+            if (!c.length) continue;
+            const buona = SO.eStrada(g, x.da) ? c.find((k) => SO.eStrada(g, k.i)) : c[0];
+            if (buona) return { nodo: x.nodo, arco: buona.i };
+            if (!ripiego) ripiego = { nodo: x.nodo, arco: c[0].i };
+        }
+        return ripiego;
+    }
+    // La linea da percorrere per 'metri' (per disegnarla)
+    function tratto(g, st, metri, svolta) {
+        const punti = [posizione(g, st)];
+        const r = avanza(g, st, metri, { punti: punti, svolta: svolta });
+        punti.push(posizione(g, r.st));
+        return punti;
     }
     // Un punto qualsiasi (tocco sulla mappa) -> stato sull'arco più vicino, entro maxM. A meno di 3 m da un incrocio si va sull'incrocio.
     function aggancia(g, lat, lng, maxM) {
@@ -105,7 +145,7 @@
         }
         return null;
     }
-    const API = { posizione, rottaDi, nodoQui, uscite, avanza, aggancia, trasferisci, direzione, nome, eIncrocio };
+    const API = { posizione, rottaDi, nodoQui, uscite, avanza, aggancia, trasferisci, direzione, nome, eIncrocio, esciDa, incroci, svoltaDa, tratto };
     radice.grafoOSM = API;
     if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);

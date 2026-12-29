@@ -3,19 +3,38 @@
     'use strict';
     const SO = window.stradeOSM, G = window.grafoOSM;
     const $ = (id) => document.getElementById(id);
+    const cl = document.body.classList;
     const PARTENZA = { lat: 46.0717, lng: 13.2347 };
-    const PASSO_M = 20;          // un tocco: 20 m, o fino all'incrocio se è prima
-    const VEL = 9, VEL_MAX = 25; // metri al secondo: tenendo premuto si accelera piano
-    const RAGGIO_M = 300;        // quanto scarica strade-osm.js attorno a un punto
-    const BORDO_M = 285;         // oltre, un nodo può avere archi non ancora scaricati: ci si ferma e si aspetta
+    const PASSO_M = 20;                 // un tocco: 20 m, o fino all'incrocio se è prima
+    const VEL = 9;                      // metri al secondo di un passo
+    const VEL_MAX = 25;                 // tenendo premuto si accelera piano fin qui
+    const CORSA = [15, 20, 25];         // doppio tocco: si parte da soli; ogni altro tocco, una marcia in più
+    const TILT_MAX = 20;                // telefono tutto inclinato in avanti
+    const SCATTO = 18;                  // gradi: un tocco a sinistra o a destra gira solo un po' la vista
+    const SOGLIA = 28;                  // gradi: girando più di così si prende la prossima strada da quella parte
+    const CERCA_M = 120;                // quanto avanti si cerca la svolta
+    const RAGGIO_M = 600;               // quanto scarica strade-osm.js attorno a un punto
+    const RINNOVA_M = 310;              // oltre questa distanza dal centro si scaricano le strade più avanti
+    const BORDO_M = 580;                // oltre, un nodo può avere archi non ancora scaricati: ci si ferma e si aspetta
     const CHIAVE = 'molmentet2_pos';
     const diff = (a, b) => ((((a - b) % 360) + 540) % 360) - 180;
+    const norm = (a) => ((a % 360) + 360) % 360;
+    const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
     let g = null, st = null;     // dove sono: un arco del grafo e un punto su di esso. Nient'altro decide la posizione.
-    let cam = null;              // camminata in corso { resto, tieni, t }
+    let modo = null;             // come si sta andando: null | { tipo: 'passo'|'tieni'|'corsa'|'tilt', ... }
+    let vel = 0;
+    let marcia = 0;              // direzione della strada (morbida)
+    let sguardo = 0, sgMeta = 0; // quanto si guarda di lato rispetto alla strada, e dove si vuole arrivare
+    let svolta = 0;              // -1 / 0 / 1: si vuole girare da quella parte appena c'è una strada
+    let armato = true;           // dopo una svolta inclinando bisogna raddrizzare il telefono prima della prossima
+    let pausa = false;           // «Fermati» mentre si guida inclinando
     let segue = true;            // la mappa segue il punto (finché non la si trascina)
-    let raf = 0, ultimoT = 0;
+    let raf = 0, ultimoT = 0, girataT = 0;
+    const ing = { lato: 0, latoT: 0 };                 // tasti sinistra/destra
+    const tilt = { on: false, lato: 0, vel: 0 };       // inclinazione
     const centri = new WeakMap();
+    const vista = () => norm(marcia + sguardo);
 
     function stato(txt, ms) {
         $('stato').textContent = txt || '';
@@ -40,7 +59,7 @@
     // Prepara le strade più avanti prima di arrivarci; se si è fermi al bordo, insiste finché arrivano
     let rinnovo = false, attesaBordo = false, provaDopo = 0;
     async function rinnova() {
-        if (rinnovo || !st || dalCentro() < 110 || (!attesaBordo && performance.now() < provaDopo)) return;
+        if (rinnovo || !st || dalCentro() < RINNOVA_M || (!attesaBordo && performance.now() < provaDopo)) return;
         rinnovo = true;
         const partenza = g;
         try {
@@ -51,7 +70,8 @@
                 if (s) {
                     g = h; st = s; provaDopo = 0;
                     if (attesaBordo) { attesaBordo = false; stato(''); }
-                    linee(); if (!cam) disegnaFrecce();
+                    linee(); if (!modo) disegnaFrecce();
+                    gira();
                     return;
                 }
                 provaDopo = performance.now() + 3000;
@@ -63,19 +83,21 @@
     }
 
     let vaiSeq = 0;
-    async function vaiA(lat, lng) {
+    async function vaiA(lat, lng, dir) {
         const mio = ++vaiSeq;
-        ferma();
+        ferma(true);
         for (let n = 0; n < 6; n++) {
             stato(n ? 'Le strade non arrivano, riprovo…' : 'Carico le strade…');
             const h = await scarica({ lat, lng });
             if (mio !== vaiSeq) return false;
             if (h) {
-                const s = G.aggancia(h, lat, lng, RAGGIO_M);
+                const s = G.aggancia(h, lat, lng, 300);
                 if (!s) { stato('Qui vicino non ci sono strade di OpenStreetMap.', 4000); return false; }
                 g = h; st = s; attesaBordo = false; provaDopo = 0; segue = true;
+                const u = davanti(typeof dir === 'number' ? dir : vista(), 181);
+                st = u.st; marcia = u.dir; sguardo = sgMeta = 0; svolta = 0;
                 stato('');
-                linee(); mostra(); disegnaFrecce(); salva();
+                linee(); disegnaFrecce(); mostra(); salva(); accendi(true); gira();
                 return true;
             }
             await new Promise((r) => setTimeout(r, 4000));
@@ -84,144 +106,384 @@
         stato('Le strade di OpenStreetMap ora non rispondono. Tocca la mappa per riprovare.');
         return false;
     }
-    function salva() { try { const p = G.posizione(g, st); localStorage.setItem(CHIAVE, JSON.stringify({ lat: p.lat, lng: p.lng })); } catch (e) { /* senza memoria */ } }
+    function salva() { try { const p = G.posizione(g, st); localStorage.setItem(CHIAVE, JSON.stringify({ lat: p.lat, lng: p.lng, dir: Math.round(marcia) })); } catch (e) { /* senza memoria */ } }
 
     /* ---- Camminare ---- */
-    function parti(s) {
-        if (!st || cam) return;
-        stato('');
-        st = s;
-        cam = { resto: PASSO_M, tieni: true, t: 0 };
-        segue = true;
-        document.body.classList.add('cammina');
-        ultimoT = 0;
-        if (!raf) raf = requestAnimationFrame(quadro);
+    // La strada che parte da qui più vicina a una direzione, entro 'max' gradi
+    function davanti(dir, max) {
+        const u = G.uscite(g, st).map((x) => ({ x, d: Math.abs(diff(x.dir, dir)) })).sort((a, b) => a.d - b.d)[0];
+        return u && u.d <= max ? u.x : null;
     }
-    function rilascia() { if (cam) cam.tieni = false; }
-    function ferma() { cam = null; document.body.classList.remove('cammina'); }
+    function parti(u, come) {
+        const v = vista();
+        stato('');
+        st = u.st; modo = come; segue = true;
+        marcia = u.dir; sguardo = diff(v, marcia);      // la vista non salta: gira piano verso la strada
+        if (come.tipo !== 'tilt') sgMeta = 0;
+        svolta = 0;
+        cl.add('cammina');
+        for (const f of elenco) f.el.classList.toggle('attiva', f.u.st.arco === st.arco && f.u.st.verso === st.verso);
+        aggiorna();
+        gira();
+    }
+    function ferma(subito) {
+        if (subito) vel = 0;
+        modo = null; svolta = 0;
+        cl.remove('cammina');
+        aggiorna();
+    }
+    function aggiorna() {
+        cl.toggle('corre', !!modo && (modo.tipo === 'corsa' || modo.tipo === 'tilt') || (pausa && tilt.on));
+        $('stop').textContent = pausa && tilt.on ? 'Riparti' : 'Fermati';
+        cl.toggle('svolta-sx', svolta < 0); cl.toggle('svolta-dx', svolta > 0);
+        cl.toggle('lontano', !segue);
+    }
+    // Doppio tocco: si va da soli, più forte; ancora un tocco, una marcia in più
+    function piuForte() {
+        if (!modo) return;
+        if (modo.tipo === 'corsa') modo.marcia = Math.min(CORSA.length - 1, modo.marcia + 1);
+        else modo = { tipo: 'corsa', marcia: 0 };
+        aggiorna();
+    }
+    function rilascia() {
+        if (modo && modo.tipo === 'tieni') modo = { tipo: 'passo', resto: 0 };
+        else if (modo && modo.tipo === 'passo') modo.giu = false;
+    }
+
+    function gira() { if (!raf) { ultimoT = 0; raf = requestAnimationFrame(quadro); } }
     function quadro(t) {
         raf = 0;
-        if (!cam) return;
+        if (!st) return;
         const dt = ultimoT ? Math.min(0.1, (t - ultimoT) / 1000) : 0.016;
         ultimoT = t;
-        cam.t += dt;
-        // I primi 20 m sono un passo e si fermano all'incrocio; se si tiene premuto da più di mezzo secondo si tira dritto
-        const corre = cam.tieni && cam.t > 0.5;
-        let m = (corre ? Math.min(VEL_MAX, VEL + (cam.t - 0.5) * 4) : VEL) * dt;
-        if (!corre) m = Math.min(m, Math.max(0, cam.resto));
-        const r = G.avanza(g, st, m, { fermaIncroci: !corre, oltreBordo });
+        const ora = performance.now();
+        sterza(dt, ora);
+
+        // Inclinando in avanti da fermi si parte verso dove si guarda
+        const spinge = tilt.on && !pausa && tilt.vel > 0;
+        if (!modo && spinge && !attesaBordo) {
+            const u = davanti(vista(), 60);
+            if (u) parti(u, { tipo: 'tilt' });
+            else if (!$('stato').textContent) stato(G.uscite(g, st).length > 1 ? 'Inclina a destra o a sinistra per scegliere la strada.' : 'La strada finisce qui: tocca la freccia per tornare indietro.', 2500);
+        }
+        if (modo) cammina(dt);
+
+        // La vista: la strada davanti, più lo sguardo girato
+        const gu = diff(sgMeta, 0) - sguardo;
+        const passoG = clamp(gu * (1 - Math.exp(-dt / 0.22)), -220 * dt, 220 * dt);
+        sguardo = Math.abs(gu) < 0.1 ? diff(sgMeta, 0) : sguardo + passoG;
+        mostra();
+        accendi(false);
+        if (st) rinnova();
+        if (modo || ing.lato || Math.abs(diff(sgMeta, 0) - sguardo) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
+        else accendi(true);
+    }
+
+    function sterza(dt, ora) {
+        if (ing.lato) {
+            girataT = ora;
+            if (ora - ing.latoT > 250) sgMeta += ing.lato * 75 * dt;      // tenendo premuto si gira sempre di più
+            if (modo) sgMeta = clamp(sgMeta, -75, 75);
+        } else if (tilt.on && !pausa && (tilt.lato || tilt.guida)) {
+            tilt.guida = tilt.lato !== 0;                                 // la vista segue l'inclinazione, in proporzione
+            sgMeta = tilt.lato * 60;
+        } else if (modo && ora - girataT > 900) {
+            sgMeta *= Math.exp(-dt / 0.5);                                // camminando, lo sguardo torna sulla strada
+            if (Math.abs(sgMeta) < 0.3) sgMeta = 0;
+        }
+        const prima = svolta, lato = Math.abs(sgMeta) >= SOGLIA ? Math.sign(sgMeta) : 0;
+        if (Math.abs(sgMeta) < 15) armato = true;
+        if (!modo) svolta = 0;
+        else if (tilt.guida) svolta = armato ? lato : 0;
+        else if (lato && armato && ing.lato) svolta = lato;
+        else if (ing.lato && svolta && ing.lato !== svolta) svolta = 0;   // ripensamento
+        if (prima !== svolta) { aggiorna(); accendi(true); }
+    }
+
+    function piano() { return svolta ? G.svoltaDa(g, G.incroci(g, st, CERCA_M, oltreBordo), svolta) : null; }
+
+    function cammina(dt) {
+        if (modo.tipo === 'passo' && modo.giu) {
+            modo.t += dt;
+            if (modo.t > 0.5) modo = { tipo: 'tieni', t: 0 };
+        }
+        if (modo.tipo === 'tieni') modo.t += dt;
+        const vuole = modo.tipo === 'passo' ? VEL : modo.tipo === 'tieni' ? Math.min(VEL_MAX, VEL + modo.t * 5)
+            : modo.tipo === 'corsa' ? CORSA[modo.marcia] : pausa ? 0 : tilt.vel;
+        vel += (vuole - vel) * (1 - Math.exp(-dt / (vuole > vel ? 0.45 : 0.25)));      // accelera e frena in modo dolce
+        if (modo.tipo === 'passo') vel = Math.max(vel, 4);
+        let m = vel * dt;
+        const passo = modo.tipo === 'passo';
+        if (passo) m = Math.min(m, modo.resto);
+        const sv = passo ? null : piano();
+        const r = G.avanza(g, st, m, { fermaIncroci: passo, oltreBordo, svolta: sv });
         st = r.st;
-        cam.resto -= r.fatti;
-        const finito = r.stop || (!cam.tieni && cam.resto <= 1e-6);
-        if (finito) {
-            ferma();
+        if (passo) modo.resto -= r.fatti;
+        // direzione della strada un po' più avanti, più lontano se si corre
+        const meta = G.direzione(g, st, Math.max(8, vel * 0.7));
+        if (r.svoltato) {
+            const v = vista();
+            marcia = meta; sguardo = diff(v, marcia);
+            svolta = 0; armato = false;
+            if (!tilt.guida) { sgMeta = 0; armato = true; }
+            aggiorna();
+        } else if (!r.stop) marcia = norm(marcia + clamp(diff(meta, marcia) * (1 - Math.exp(-dt / 0.28)), -170 * dt, 170 * dt));
+        const spento = modo.tipo === 'tilt' && vuole === 0 && vel < 0.4;
+        if (r.stop || spento || (passo && !modo.giu && modo.resto <= 1e-6)) {
+            if (r.stop) marcia = norm(marcia + diff(G.rottaDi(g, st), marcia));
+            ferma(!!r.stop || spento);
             if (r.stop === 'fine') stato('La strada finisce qui.', 2500);
             if (r.stop === 'bordo') { attesaBordo = true; stato('Carico le strade…'); }
-            salva();
+            vel = 0;
+            salva(); disegnaFrecce();
         }
-        mostra();
-        rinnova();
-        if (finito) disegnaFrecce();
-        else raf = requestAnimationFrame(quadro);
     }
 
     /* ---- Mappa ---- */
-    let mappa = null, pronta = false, segno = null, lineeQui = null;
+    let mappa = null, pronta = false, segno = null, lineeQui = null, ultimaMappa = '';
     function mostra() {
-        const p = G.posizione(g, st), ll = [p.lng, p.lat];
-        segno.setLngLat(ll);
-        if (segue) mappa.jumpTo({ center: ll });
-        document.body.classList.toggle('lontano', !segue);
+        const p = G.posizione(g, st), ll = [p.lng, p.lat], b = vista();
+        const firma = p.lat + ',' + p.lng + ',' + b.toFixed(2) + segue;
+        if (firma !== ultimaMappa) {                    // da fermi non si tocca la mappa: la si può spostare e ingrandire
+            ultimaMappa = firma;
+            segno.setLngLat(ll);
+            if (segue) mappa.jumpTo({ center: ll, bearing: b, padding: { top: Math.round(innerHeight * 0.28), bottom: 0, left: 0, right: 0 } });
+        }
+        posaFrecce();
         const nm = G.nome(g, st.arco);
         if ($('via').textContent !== nm) $('via').textContent = nm;
         if (lineeQui && SO.distM(lineeQui, p) > 100) linee();
     }
+    const geo = (ls) => ({ type: 'FeatureCollection', features: ls.filter((l) => l.p.length > 1).map((l) => ({ type: 'Feature', properties: { tipo: l.tipo || '', forza: l.forza || 0 }, geometry: { type: 'LineString', coordinates: l.p.map((q) => [q.lng, q.lat]) } })) });
     function linee() {           // tutti gli archi scaricati, in verde
         if (!pronta || !g) return;
         const p = G.posizione(g, st);
         lineeQui = p;
-        const ls = SO.lineeIntorno(g, p.lat, p.lng, 600);
-        mappa.getSource('archi').setData({ type: 'FeatureCollection', features: ls.map((l) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: l.map((q) => [q.lng, q.lat]) } })) });
+        mappa.getSource('archi').setData(geo(SO.lineeIntorno(g, p.lat, p.lng, 600).map((l) => ({ p: l }))));
+    }
+    // Si accendono la strada che si sta per fare e, più tenui da lontano e più forti da vicino, quelle che si possono prendere
+    let accesoT = 0;
+    function accendi(forza) {
+        const ora = performance.now();
+        if (!pronta || !st || (!forza && ora - accesoT < 120)) return;
+        accesoT = ora;
+        let s = st;
+        if (!modo) { const u = davanti(vista(), 60); if (!u) { mappa.getSource('prossime').setData(geo([])); return; } s = u.st; }
+        const oriz = clamp(vel * 5, 70, 130);
+        const lista = G.incroci(g, s, svolta ? CERCA_M : oriz, oltreBordo), sv = svolta ? G.svoltaDa(g, lista, svolta) : null;
+        const ls = [];
+        for (const x of lista) {
+            if (x.dist <= oriz) for (const i of x.altri) if (!sv || sv.arco !== i) ls.push({ tipo: 'altra', forza: 1 - 0.75 * x.dist / oriz, p: G.tratto(g, G.esciDa(g, i, x.nodo), 40) });
+            if (sv && sv.nodo === x.nodo) break;
+        }
+        const dSv = sv ? lista.find((x) => x.nodo === sv.nodo).dist : 0;
+        ls.push({ tipo: 'mia', forza: 1, p: G.tratto(g, s, Math.max(oriz, dSv + 50), sv) });
+        mappa.getSource('prossime').setData(geo(ls));
     }
 
     /* ---- Frecce: una per ogni arco che parte da qui, nella sua direzione vera ---- */
     const qui = document.createElement('div');
     qui.className = 'qui';
     qui.innerHTML = '<svg class="punto" viewBox="0 0 30 30"><circle cx="15" cy="15" r="9" fill="#d93025" stroke="#fff" stroke-width="4"/></svg>';
-    let elenco = [];
+    let elenco = [], toccoT = 0;
     function disegnaFrecce() {
-        if (!st || cam) return;
-        for (const el of elenco) el.remove();
+        if (!st || modo) return;
+        for (const f of elenco) f.el.remove();
         const us = G.uscite(g, st).sort((a, b) => a.dir - b.dir), n = us.length;
         // strade quasi parallele: le frecce si allargano un po' per restare toccabili
         const min = Math.min(48, 340 / n), pos = us.map((u) => u.dir), R = Math.max(66, n * 11);
         for (let k = 0; k < 30; k++) for (let i = 0; n > 1 && i < n; i++) {
-            const j = (i + 1) % n, d = (((pos[j] - pos[i]) % 360) + 360) % 360;
+            const j = (i + 1) % n, d = norm(pos[j] - pos[i]);
             if (d < min - 0.01) { pos[i] -= (min - d) / 2; pos[j] += (min - d) / 2; }
         }
         elenco = us.map((u, i) => {
-            const el = document.createElement('button'), r = pos[i] * Math.PI / 180;
-            el.type = 'button'; el.className = 'f';
-            el.title = u.nome;
-            el.setAttribute('aria-label', 'Vai a ' + ['nord', 'nord-est', 'est', 'sud-est', 'sud', 'sud-ovest', 'ovest', 'nord-ovest'][Math.round(u.dir / 45) % 8] + ': ' + u.nome);
-            el.style.left = Math.sin(r) * R + 'px';
-            el.style.top = -Math.cos(r) * R + 'px';
+            const el = document.createElement('button');
+            el.type = 'button'; el.className = 'f'; el.title = u.nome;
             el.innerHTML = '<svg viewBox="0 0 76 76"><path d="M38 8 L66 42 L50 42 L50 66 L26 66 L26 42 L10 42 Z"/></svg>';
-            el.firstChild.style.transform = 'rotate(' + u.dir + 'deg)';
             el.addEventListener('pointerdown', (e) => {
                 e.preventDefault(); e.stopPropagation();
-                if (cam) return;
-                try { el.setPointerCapture(e.pointerId); } catch (x) { /* ignorato */ }
-                el.classList.add('giu');
-                parti(u.st);
+                const ora = performance.now(), doppio = ora - toccoT < 400;
+                toccoT = ora;
+                pausa = false;
+                if (!modo) parti(u, { tipo: 'passo', resto: PASSO_M, giu: true, t: 0 });
+                else if (!doppio && modo.tipo === 'passo') modo.resto += PASSO_M;     // tocchi lenti: un altro passo
+                if (doppio || modo.tipo === 'corsa') piuForte();
             });
-            for (const nome of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(nome, () => { el.classList.remove('giu'); rilascia(); });
             for (const nome of ['mousedown', 'touchstart', 'dblclick']) el.addEventListener(nome, (e) => e.stopPropagation());
             el.addEventListener('contextmenu', (e) => e.preventDefault());
-            el.addEventListener('click', (e) => { e.stopPropagation(); if (e.detail === 0 && !cam) { parti(u.st); rilascia(); } });   // tastiera e lettori di schermo
+            el.addEventListener('click', (e) => { e.stopPropagation(); if (e.detail === 0 && !modo) parti(u, { tipo: 'passo', resto: PASSO_M, giu: false, t: 0 }); });   // lettori di schermo
             qui.appendChild(el);
-            return el;
+            return { el, u, pos: pos[i], R };
         });
+        posaFrecce();
     }
+    function posaFrecce() {
+        const b = segue ? vista() : mappa.getBearing();
+        for (const f of elenco) {
+            const att = modo && f.el.classList.contains('attiva');
+            const dir = att ? marcia : f.u.dir, r = (att ? marcia - b : f.pos - b) * Math.PI / 180;
+            f.el.style.left = Math.sin(r) * f.R + 'px';
+            f.el.style.top = -Math.cos(r) * f.R + 'px';
+            f.el.firstChild.style.transform = 'rotate(' + (dir - b) + 'deg)';
+            const a = diff(dir, b), lato = Math.abs(a) < 30 ? 'avanti' : Math.abs(a) > 150 ? 'indietro' : a > 0 ? 'a destra' : 'a sinistra';
+            const et = 'Vai ' + lato + ': ' + f.u.nome;
+            if (f.et !== et) { f.et = et; f.el.setAttribute('aria-label', et); }
+        }
+    }
+    for (const nome of ['pointerup', 'pointercancel', 'blur']) addEventListener(nome, rilascia);
 
-    /* ---- Tasti freccia: l'arco che sulla mappa va da quella parte ---- */
-    const TASTI = { ArrowUp: 0, w: 0, ArrowRight: 90, d: 90, ArrowDown: 180, s: 180, ArrowLeft: 270, a: 270 };
+    /* ---- Sinistra e destra: un tocco gira un po' la vista, due (o tenendo premuto) prende la prossima strada ---- */
+    function lato(v) {
+        if (v) { ing.lato = v; ing.latoT = girataT = performance.now(); 
+            sgMeta = modo ? clamp(sgMeta + v * SCATTO, -75, 75) : sgMeta + v * SCATTO;
+            if (modo && svolta === -v) svolta = 0;                        // ripensamento
+            else if (modo && sgMeta * v >= SOGLIA) svolta = v;
+            if (st) { aggiorna(); accendi(true); gira(); }
+        }
+        else ing.lato = 0;
+    }
+    for (const [id, v] of [['sx', -1], ['dx', 1]]) {
+        const b = $(id);
+        b.addEventListener('pointerdown', (e) => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (x) { /* ignorato */ } b.classList.add('giu'); lato(v); });
+        for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(n, () => { b.classList.remove('giu'); if (ing.lato === v) lato(0); });
+        b.addEventListener('click', (e) => { if (e.detail === 0) { lato(v); lato(0); } });
+        b.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+    function stop() {
+        if (pausa) { pausa = false; aggiorna(); gira(); return; }
+        if (tilt.on) pausa = true;
+        if (modo) { ferma(true); salva(); disegnaFrecce(); accendi(true); }
+        aggiorna();
+    }
+    $('stop').addEventListener('click', stop);
+    $('centra').addEventListener('click', () => { if (st) { segue = true; aggiorna(); mostra(); } });
+
+    /* ---- Tastiera ---- */
+    const TASTI = { ArrowUp: 'su', w: 'su', ArrowRight: 'dx', d: 'dx', ArrowDown: 'giu', s: 'giu', ArrowLeft: 'sx', a: 'sx', ' ': 'stop' };
     addEventListener('keydown', (e) => {
-        if (e.ctrlKey || e.metaKey || e.altKey || !(e.key in TASTI)) return;
+        const k = TASTI[e.key];
+        if (!k || e.ctrlKey || e.metaKey || e.altKey || (k === 'stop' && e.target.tagName === 'BUTTON')) return;
         e.preventDefault();
-        if (e.repeat || !st || cam) return;
-        const vuole = TASTI[e.key];
-        const u = G.uscite(g, st).map((x) => ({ x, d: Math.abs(diff(x.dir, vuole)) })).sort((a, b) => a.d - b.d)[0];
-        if (u && u.d <= 70) parti(u.x.st); else stato('Di là non c\'è una strada.', 1800);
+        if (e.repeat || !st) return;
+        if (k === 'sx' || k === 'dx') lato(k === 'dx' ? 1 : -1);
+        else if (k === 'stop') { if (modo || pausa) stop(); }
+        else if (k === 'giu') {
+            if (modo) { ferma(true); salva(); disegnaFrecce(); accendi(true); }
+            else sgMeta = diff(sgMeta + 180, 0), gira();                 // da fermi ci si volta
+        } else {
+            const ora = performance.now(), doppio = ora - toccoT < 400;
+            toccoT = ora;
+            if (!modo) {
+                const u = davanti(vista(), 60);
+                if (!u) { stato('Davanti non c\'è una strada: girati a destra o a sinistra.', 2200); return; }
+                parti(u, { tipo: 'passo', resto: PASSO_M, giu: true, t: 0 });
+            } else if (!doppio && modo.tipo === 'passo') { modo.resto += PASSO_M; modo.giu = true; modo.t = 0; }
+            if (doppio || modo.tipo === 'corsa') piuForte();
+        }
     });
-    addEventListener('keyup', (e) => { if (e.key in TASTI) rilascia(); });
-    addEventListener('blur', rilascia);
-    $('centra').addEventListener('click', () => { if (st) { segue = true; mostra(); } });
+    addEventListener('keyup', (e) => {
+        const k = TASTI[e.key];
+        if (k === 'su') rilascia();
+        if ((k === 'sx' && ing.lato < 0) || (k === 'dx' && ing.lato > 0)) lato(0);
+    });
+    addEventListener('blur', () => lato(0));
+
+    /* ---- Inclinazione: progressiva, dalla posizione in cui si tiene il telefono quando la si accende ---- */
+    const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
+    const curvaVel = (d) => (d < 6 ? 0 : 1 + (TILT_MAX - 1) * Math.pow(Math.min(1, (d - 6) / 34), 1.4));
+    let neutro = null, campioni = [], filtro = null, arrivati = false;
+    function onMoto(e) {
+        const a = e.accelerationIncludingGravity;
+        if (!a || a.x == null || a.y == null || a.z == null) return;
+        arrivati = true;
+        const k = IOS ? -1 : 1, gx = k * a.x, gy = k * a.y, gz = k * a.z;       // su iOS i segni sono opposti
+        const o = norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
+        const [sx, sy] = o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
+        const roll = -Math.asin(clamp(sx / 9.81, -1, 1)) * 180 / Math.PI;         // + = destra
+        const pitch = Math.atan2(gz, sy) * 180 / Math.PI;                          // + = parte alta lontana da chi guarda
+        if (!filtro) filtro = { r: roll, p: pitch, o };
+        if (filtro.o !== o) { filtro = { r: roll, p: pitch, o }; neutro = null; campioni = []; tilt.vel = tilt.lato = 0; }   // telefono ruotato: si riparte da qui
+        filtro.r += (roll - filtro.r) * 0.25; filtro.p += diff(pitch, filtro.p) * 0.25;
+        if (!neutro) {
+            if (campioni.length && (Math.abs(filtro.r - campioni[0].r) > 4 || Math.abs(diff(filtro.p, campioni[0].p)) > 4)) campioni = [];
+            campioni.push({ r: filtro.r, p: filtro.p });
+            if (campioni.length >= 20) { neutro = campioni[campioni.length - 1]; stato('Pronto: inclina in avanti per andare, di lato per girare.', 3500); }
+            return;
+        }
+        tilt.lato = curvaLato(filtro.r - neutro.r);
+        tilt.vel = curvaVel(diff(filtro.p, neutro.p));
+        if (st && !pausa && (tilt.lato || tilt.vel || tilt.guida)) gira();
+    }
+    function spegniTilt() {
+        removeEventListener('devicemotion', onMoto);
+        tilt.on = false; tilt.lato = tilt.vel = 0; tilt.guida = false; pausa = false;
+        if (modo && modo.tipo === 'tilt') { ferma(true); disegnaFrecce(); }
+        if (st) { sgMeta = 0; gira(); }
+        $('inclina').setAttribute('aria-pressed', 'false'); $('inclina').textContent = 'Guida inclinando';
+        aggiorna();
+    }
+    $('inclina').addEventListener('click', async () => {
+        if (tilt.on) { spegniTilt(); return; }
+        if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
+            let ok = false;
+            try { ok = (await DeviceMotionEvent.requestPermission()) === 'granted'; } catch (e) { /* negato */ }
+            if (!ok) { stato('Il telefono non ha dato il permesso per i sensori.', 4000); return; }
+        }
+        neutro = null; campioni = []; filtro = null; arrivati = false;
+        tilt.on = true; pausa = false;
+        addEventListener('devicemotion', onMoto);
+        $('inclina').setAttribute('aria-pressed', 'true'); $('inclina').textContent = 'Spegni inclinazione';
+        stato('Tieni il telefono fermo un attimo, come ti viene comodo…');
+        setTimeout(() => { if (tilt.on && !arrivati) { spegniTilt(); stato('I sensori di questo telefono non rispondono.', 4000); } }, 2500);
+    });
+    if (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0) cl.add('touch');
 
     /* ---- Avvio ---- */
     const q = new URLSearchParams(location.search);
     let p = null;
-    if (q.has('lat') && q.has('lng')) p = { lat: +q.get('lat'), lng: +q.get('lng') };
+    if (q.has('lat') && q.has('lng')) p = { lat: +q.get('lat'), lng: +q.get('lng'), dir: +q.get('dir') || 0 };
     else try { p = JSON.parse(localStorage.getItem(CHIAVE)); } catch (e) { /* ignorato */ }
     if (!p || !isFinite(p.lat) || !isFinite(p.lng)) p = PARTENZA;
     if (!window.maplibregl) { stato('La mappa non si carica: controlla la connessione e ricarica.'); return; }
+    // Mappa vettoriale (dati OpenStreetMap): girando, i nomi restano dritti. Se non risponde, le immagini classiche.
+    const CREDITI = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+    const CLASSICA = { version: 8, sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: CREDITI } }, layers: [{ id: 'osm', type: 'raster', source: 'osm' }] };
     try {
         mappa = new maplibregl.Map({
-            container: 'mappa', center: [p.lng, p.lat], zoom: 17.5, maxZoom: 20, dragRotate: false, pitchWithRotate: false, touchPitch: false, keyboard: false, attributionControl: { compact: false },
-            style: { version: 8, sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' } }, layers: [{ id: 'osm', type: 'raster', source: 'osm' }] }
+            container: 'mappa', center: [p.lng, p.lat], zoom: 17.3, maxZoom: 20, dragRotate: false, pitchWithRotate: false, touchPitch: false, keyboard: false, doubleClickZoom: false,
+            attributionControl: { compact: false }, style: 'https://tiles.openfreemap.org/styles/bright'
         });
     } catch (e) { stato('Questo browser non riesce a mostrare la mappa.'); return; }
     mappa.touchZoomRotate.disableRotation();
-    segno = new maplibregl.Marker({ element: qui }).setLngLat([p.lng, p.lat]).addTo(mappa);
-    mappa.on('load', () => {
-        mappa.addSource('archi', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-        mappa.addLayer({ id: 'archi', type: 'line', source: 'archi', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#1fa85a', 'line-width': 3, 'line-opacity': 0.7 } });
+    segno = new maplibregl.Marker({ element: qui, rotationAlignment: 'viewport' }).setLngLat([p.lng, p.lat]).addTo(mappa);
+    function strati() {
+        if (pronta) return;
+        const primaScritte = (mappa.getStyle().layers.find((l) => l.type === 'symbol') || {}).id;
+        const tondo = { 'line-cap': 'round', 'line-join': 'round' };
+        mappa.addSource('archi', { type: 'geojson', data: geo([]) });
+        mappa.addSource('prossime', { type: 'geojson', data: geo([]) });
+        mappa.addLayer({ id: 'archi', type: 'line', source: 'archi', layout: tondo, paint: { 'line-color': '#1fa85a', 'line-width': 2.5, 'line-opacity': 0.5 } }, primaScritte);
+        mappa.addLayer({ id: 'altre', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'altra'], layout: tondo, paint: { 'line-color': '#ff8a00', 'line-width': 8, 'line-opacity': ['get', 'forza'] } }, primaScritte);
+        mappa.addLayer({ id: 'mia', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'mia'], layout: tondo, paint: { 'line-color': '#0b8a45', 'line-width': 8, 'line-opacity': 0.85 } }, primaScritte);
         pronta = true;
-        if (st) linee();
+        if (st) { linee(); accendi(true); }
+    }
+    mappa.on('style.load', strati);
+    setTimeout(() => { if (!pronta) mappa.setStyle(CLASSICA); }, 7000);
+    mappa.on('dragstart', () => { if (modo) return; segue = false; aggiorna(); });
+    // Un secondo tocco veloce può finire sulla mappa, perché la mappa intanto ha girato: vale lo stesso come doppio tocco
+    let mangiato = false;
+    $('mappa').addEventListener('pointerdown', (e) => {
+        mangiato = !e.target.closest('.f') && !!modo && performance.now() - toccoT < 400;
+        if (mangiato) { toccoT = performance.now(); piuForte(); }
+    }, true);
+    mappa.on('click', (e) => {
+        if (mangiato) { mangiato = false; return; }
+        if (modo) { stop(); return; }                   // mentre si va, un tocco sulla mappa ferma
+        vaiA(e.lngLat.lat, e.lngLat.lng);
     });
-    mappa.on('dragstart', () => { if (cam) return; segue = false; document.body.classList.add('lontano'); });
-    mappa.on('click', (e) => vaiA(e.lngLat.lat, e.lngLat.lng));
-    vaiA(p.lat, p.lng);
+    vaiA(p.lat, p.lng, p.dir);
 
-    window.m2 = { stato: () => ({ st, cammina: !!cam, pos: st && G.posizione(g, st) }), grafo: () => g, vaiA };
+    window.m2 = { stato: () => ({ st, cammina: !!modo, tipo: modo && modo.tipo, vel, svolta, marcia, sguardo, vista: vista(), pos: st && G.posizione(g, st) }), grafo: () => g, vaiA, tilt, curvaVel, curvaLato };
 })();
