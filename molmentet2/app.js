@@ -8,8 +8,10 @@
     const PASSO_M = 20;                 // un tocco: 20 m, o fino all'incrocio se è prima
     const VEL = 9;                      // metri al secondo di un passo
     const VEL_MAX = 25;                 // tenendo premuto si accelera piano fin qui
-    const CORSA = [15, 20, 25];         // doppio tocco: si parte da soli; ogni altro tocco, una marcia in più
-    const TILT_BASE = 8, TILT_MAX = 25; // dopo il colpetto si va a 8 m/s; inclinando in avanti si sale fino a 25
+    const CORSA = [15, 22, 30, 40];         // doppio tocco: si parte da soli; ogni altro tocco, una marcia in più
+    const MARCE = [8, 14, 21, 28, 35];  // col telefono: il primo colpetto fa partire, ogni altro è una marcia in più
+    const TILT_PIU = 22, MASSIMA = 45;  // inclinando in avanti si aggiungono fino a 22 m/s
+    const PIEGA = 14;                   // gradi: la mappa è sempre dritta nel verso di marcia, al più si piega di tanto
     const SCATTO = 18;                  // gradi: un tocco a sinistra o a destra gira solo un po' la vista
     const SOGLIA = 28;                  // gradi: girando più di così si prende la prossima strada da quella parte
     const CERCA_M = 120;                // quanto avanti si cerca la svolta
@@ -24,18 +26,21 @@
     let g = null, st = null;     // dove sono: un arco del grafo e un punto su di esso. Nient'altro decide la posizione.
     let modo = null;             // come si sta andando: null | { tipo: 'passo'|'tieni'|'corsa'|'tilt', ... }
     let vel = 0;
-    let marcia = 0;              // direzione della strada (morbida)
-    let sguardo = 0, sgMeta = 0; // quanto si guarda di lato rispetto alla strada, e dove si vuole arrivare
+    let marcia = 0;              // direzione in cui si va, lungo la strada
+    let bussola = 0;             // direzione che sulla mappa sta in alto: segue la marcia in modo morbido
+    let sgMeta = 0;              // quanto si sta sterzando (gradi, + destra): sceglie la strada e piega appena la mappa
     let svolta = 0;              // -1 / 0 / 1: si vuole girare da quella parte appena c'è una strada
     let armato = true;           // dopo una svolta inclinando bisogna raddrizzare il telefono prima della prossima
     let segue = true;            // la mappa segue il punto (finché non la si trascina)
     let raf = 0, ultimoT = 0, girataT = 0;
     const ing = { lato: 0, latoT: 0 };                 // tasti sinistra/destra
-    const tilt = { on: false, va: false, lato: 0, vel: TILT_BASE };   // inclinazione; va: si è partiti con un colpetto
+    const tilt = { on: false, va: false, lato: 0, piu: 0, freno: 1, marcia: 0 };   // inclinazione; va: si è partiti con un colpetto
     let tocchi = { v: 0, n: 0, t: 0, dir: 0 };         // tocchi (o oscillazioni) di fila dalla stessa parte
     let scivola = null;                                // dopo un salto la mappa scivola sulla strada nuova { dlat, dlng, t }
     const centri = new WeakMap();
-    const vista = () => norm(marcia + sguardo);
+    const vista = () => bussola;
+    const punta = () => norm(marcia + sgMeta);          // dove si sta sterzando
+    const velTilt = () => (tilt.va ? Math.min(MASSIMA, MARCE[tilt.marcia] + tilt.piu) * tilt.freno : 0);
 
     function stato(txt, ms) {
         $('stato').textContent = txt || '';
@@ -95,8 +100,8 @@
                 const s = G.aggancia(h, lat, lng, 300);
                 if (!s) { stato('Qui vicino non ci sono strade di OpenStreetMap.', 4000); return false; }
                 g = h; st = s; attesaBordo = false; provaDopo = 0; segue = true;
-                const u = davanti(typeof dir === 'number' ? dir : vista(), 181);
-                st = u.st; marcia = u.dir; sguardo = sgMeta = 0; svolta = 0;
+                const u = davanti(typeof dir === 'number' ? dir : marcia, 181);
+                st = u.st; marcia = bussola = u.dir; sgMeta = 0; svolta = 0;
                 stato('');
                 linee(); disegnaFrecce(); mostra(); salva(); accendi(true); gira();
                 return true;
@@ -116,10 +121,9 @@
         return u && u.d <= max ? u.x : null;
     }
     function parti(u, come) {
-        const v = vista();
         stato('');
         st = u.st; modo = come; segue = true;
-        marcia = u.dir; sguardo = diff(v, marcia);      // la vista non salta: gira piano verso la strada
+        marcia = u.dir;                                  // la mappa ci arriva girando piano
         if (come.tipo !== 'tilt') sgMeta = 0;
         svolta = 0;
         cl.add('cammina');
@@ -160,9 +164,9 @@
         sterza(dt, ora);
 
         // Inclinando in avanti da fermi si parte verso dove si guarda
-        const spinge = tilt.on && tilt.va && tilt.vel > 0;
+        const spinge = tilt.on && velTilt() > 0;
         if (!modo && spinge && !attesaBordo) {
-            const u = davanti(vista(), 60);
+            const u = davanti(punta(), 60);
             if (u) parti(u, { tipo: 'tilt' });
             else if (G.uscite(g, st).length < 2) { tilt.va = false; tilt.guida = false; stato('La strada finisce qui: un colpetto per tornare indietro.', 4000); }
             else if (!$('stato').textContent) stato('Inclina a destra o a sinistra per scegliere la strada.', 2500);
@@ -170,26 +174,25 @@
         if (modo) cammina(dt);
         if (scivola && (scivola.t -= dt / 0.45) <= 0) scivola = null;
 
-        // La vista: la strada davanti, più lo sguardo girato
-        const gu = diff(sgMeta, 0) - sguardo;
-        const passoG = clamp(gu * (1 - Math.exp(-dt / 0.22)), -220 * dt, 220 * dt);
-        sguardo = Math.abs(gu) < 0.1 ? diff(sgMeta, 0) : sguardo + passoG;
+        // La mappa: sempre dritta nel verso di marcia; sterzando si piega appena, e in curva arriva un attimo dopo
+        const alto = marcia + PIEGA * clamp(sgMeta / 45, -1, 1), gu = diff(alto, bussola);
+        bussola = Math.abs(gu) < 0.1 ? norm(alto) : norm(bussola + clamp(gu * (1 - Math.exp(-dt / 0.25)), -220 * dt, 220 * dt));
         mostra();
         accendi(false);
         if (st) rinnova();
-        if (modo || scivola || ing.lato || Math.abs(diff(sgMeta, 0) - sguardo) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
+        if (modo || scivola || ing.lato || Math.abs(sgMeta) > 0.05 || Math.abs(diff(marcia, bussola)) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
         else accendi(true);
     }
 
     function sterza(dt, ora) {
         if (ing.lato) {
             girataT = ora;
-            if (ora - ing.latoT > 250) sgMeta += ing.lato * 75 * dt;      // tenendo premuto si gira sempre di più
-            if (modo) sgMeta = clamp(sgMeta, -75, 75);
+            if (modo && ora - ing.latoT > 250) sgMeta = clamp(sgMeta + ing.lato * 75 * dt, -75, 75);     // tenendo premuto si sterza di più
+            else if (!modo && ora - ing.latoT > 500) { ing.latoT = ora; volta(ing.lato, 181); }          // da fermi: la strada dopo, da quella parte
         } else if (tilt.on && tilt.va && (tilt.lato || tilt.guida)) {
             tilt.guida = tilt.lato !== 0;                                 // la vista segue l'inclinazione, in proporzione
             sgMeta = tilt.lato * 60;
-        } else if (modo && ora - girataT > 900) {
+        } else if (ora - girataT > (modo ? 900 : 250)) {
             sgMeta *= Math.exp(-dt / 0.5);                                // camminando, lo sguardo torna sulla strada
             if (Math.abs(sgMeta) < 0.3) sgMeta = 0;
         }
@@ -211,7 +214,7 @@
         }
         if (modo.tipo === 'tieni') modo.t += dt;
         const vuole = modo.tipo === 'passo' ? VEL : modo.tipo === 'tieni' ? Math.min(VEL_MAX, VEL + modo.t * 5)
-            : modo.tipo === 'corsa' ? CORSA[modo.marcia] : tilt.va ? tilt.vel : 0;
+            : modo.tipo === 'corsa' ? CORSA[modo.marcia] : velTilt();
         vel += (vuole - vel) * (1 - Math.exp(-dt / (vuole > vel ? 0.45 : 0.25)));      // accelera e frena in modo dolce
         if (modo.tipo === 'passo') vel = Math.max(vel, 4);
         let m = vel * dt;
@@ -224,12 +227,11 @@
         // direzione della strada un po' più avanti, più lontano se si corre
         const meta = G.direzione(g, st, Math.max(8, vel * 0.7));
         if (r.svoltato) {
-            const v = vista();
-            marcia = meta; sguardo = diff(v, marcia);
+            marcia = meta;
             svolta = 0; armato = false;
             if (!tilt.guida) { sgMeta = 0; armato = true; }
             aggiorna();
-        } else if (!r.stop) marcia = norm(marcia + clamp(diff(meta, marcia) * (1 - Math.exp(-dt / 0.28)), -170 * dt, 170 * dt));
+        } else if (!r.stop) marcia = norm(marcia + clamp(diff(meta, marcia) * (1 - Math.exp(-dt / 0.14)), -300 * dt, 300 * dt));
         const spento = modo.tipo === 'tilt' && vuole === 0 && vel < 0.4;
         if (r.stop || spento || (passo && !modo.giu && modo.resto <= 1e-6)) {
             if (r.stop) marcia = norm(marcia + diff(G.rottaDi(g, st), marcia));
@@ -254,7 +256,7 @@
             if (segue) mappa.jumpTo({ center: ll, bearing: b, padding: { top: Math.round(innerHeight * 0.28), bottom: 0, left: 0, right: 0 } });
         }
         posaFrecce();
-        const nm = G.nome(g, st.arco);
+        const kmh = modo ? Math.round(vel * 3.6 / 5) * 5 : 0, nm = G.nome(g, st.arco) + (kmh ? ' · ' + kmh + ' km/h' : '');
         if ($('via').textContent !== nm) $('via').textContent = nm;
         if (lineeQui && SO.distM(lineeQui, p) > 100) linee();
     }
@@ -273,11 +275,11 @@
         accesoT = ora;
         const ls = [];
         for (const v of [-1, 1]) {        // le strade accanto, su cui si può saltare
-            const w = G.vicina(g, st, modo ? marcia : vista(), v);
+            const w = G.vicina(g, st, marcia, v);
             if (w) ls.push({ tipo: 'accanto', lato: v, p: G.tratto(g, { arco: w.arco, f: w.f, verso: -w.verso }, 25).reverse().concat(G.tratto(g, w, 60)) });
         }
         let s = st;
-        if (!modo) { const u = davanti(vista(), 60); if (!u) { mappa.getSource('prossime').setData(geo(ls)); return; } s = u.st; }
+        if (!modo) { const u = davanti(marcia, 60); if (!u) { mappa.getSource('prossime').setData(geo(ls)); return; } s = u.st; }
         const oriz = clamp(vel * 5, 70, 130);
         const lista = G.incroci(g, s, svolta ? CERCA_M : oriz, oltreBordo), sv = svolta ? G.svoltaDa(g, lista, svolta) : null;
         for (const x of lista) {
@@ -345,23 +347,31 @@
     // Se lì accanto non c'è una strada, i tocchi valgono come sempre (il secondo prende la prossima svolta).
     function conta(v, entro, quanti) {
         const ora = performance.now();
-        if (tocchi.v !== v || ora - tocchi.t > entro) tocchi = { v, n: 0, t: ora, dir: modo ? marcia : norm(marcia + (tilt.guida ? 0 : sgMeta)) };
+        if (tocchi.v !== v || ora - tocchi.t > entro) tocchi = { v, n: 0, t: ora, dir: marcia, st, g };
         tocchi.n++; tocchi.t = ora;
         if (tocchi.n < quanti) return false;
         tocchi.n = 0;
+        if (!modo && tocchi.g === g) st = tocchi.st;                // il primo tocco poteva averci già girati
         if (!G.vicina(g, st, tocchi.dir, v)) return false;
         salta(v, tocchi.dir);
         return true;
+    }
+    // Da fermi: ci si mette rivolti verso la prossima strada da quel lato, entro 'max' gradi
+    function volta(v, max) {
+        const u = G.uscite(g, st).map((x) => ({ x, a: norm(v * diff(x.dir, marcia)) })).filter((k) => k.a > 15 && k.a <= max).sort((a, b) => a.a - b.a)[0];
+        if (!u) return;
+        st = u.x.st; marcia = u.x.dir; sgMeta = 0;
+        accendi(true); gira();
     }
     function salta(v, dir) {
         const s = G.vicina(g, st, dir, v);
         svolta = 0; sgMeta = 0;
         if (!s) { stato(v > 0 ? 'Qui a destra non c\'è una strada vicina.' : 'Qui a sinistra non c\'è una strada vicina.', 1800); aggiorna(); gira(); return; }
-        const da = G.posizione(g, st), b = vista();
+        const da = G.posizione(g, st);
         st = s;
         const a = G.posizione(g, st);
         scivola = { dlat: da.lat - a.lat, dlng: da.lng - a.lng, t: 1 };
-        marcia = G.direzione(g, st, 12); sguardo = diff(b, marcia); armato = false;
+        marcia = G.direzione(g, st, 12); armato = false;
         if (modo && modo.tipo === 'passo') modo.resto = Math.max(modo.resto, 6);
         aggiorna(); linee(); accendi(true); if (!modo) { salva(); disegnaFrecce(); }
         gira();
@@ -369,7 +379,8 @@
     function lato(v) {
         if (v) { ing.lato = v; ing.latoT = girataT = performance.now(); 
             if (st && conta(v, 500, 2)) { ing.lato = 0; return; }
-            sgMeta = modo ? clamp(sgMeta + v * SCATTO, -75, 75) : sgMeta + v * SCATTO;
+            sgMeta = clamp(sgMeta + v * SCATTO, -75, 75);
+            if (st && !modo) volta(v, 165);
             if (modo && svolta === -v) svolta = 0;                        // ripensamento
             else if (modo && sgMeta * v >= SOGLIA) svolta = v;
             if (st) { aggiorna(); accendi(true); gira(); }
@@ -402,12 +413,12 @@
         else if (k === 'stop') { if (modo) stop(); }
         else if (k === 'giu') {
             if (modo) stop();
-            else sgMeta = diff(sgMeta + 180, 0), gira();                 // da fermi ci si volta
+            else { const u = davanti(norm(marcia + 180), 181); st = u.st; marcia = u.dir; accendi(true); gira(); }     // da fermi ci si volta
         } else {
             const ora = performance.now(), doppio = ora - toccoT < 500;
             toccoT = ora;
             if (!modo) {
-                const u = davanti(vista(), 60);
+                const u = davanti(marcia, 60);
                 if (!u) { stato('Davanti non c\'è una strada: girati a destra o a sinistra.', 2200); return; }
                 parti(u, { tipo: 'passo', resto: PASSO_M, giu: true, t: 0 });
             } else if (!doppio && modo.tipo === 'passo') { modo.resto += PASSO_M; modo.giu = true; modo.t = 0; }
@@ -424,27 +435,28 @@
     /* ---- Inclinazione. Un colpetto fa partire, comunque si tenga il telefono: quella posizione diventa lo zero.
        Da lì: un po' in avanti si accelera, indietro si frena, di lato si gira. ---- */
     const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const COLPO_VIA = 2.5, COLPO_SALTO = 5;           // m/s² oltre la gravità: basta un gesto leggero
+    const COLPO_VIA = 2.5, COLPO_SALTO = 5.5;           // m/s² oltre la gravità: basta un gesto leggero
     const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
-    // gradi in avanti (+) o indietro (-) rispetto allo zero -> metri al secondo
-    function curvaVel(d) {
-        if (d > 3) return TILT_BASE + (TILT_MAX - TILT_BASE) * Math.pow(Math.min(1, (d - 3) / 22), 1.1);
-        if (d < -12) return TILT_BASE * Math.max(0, 1 - (-d - 12) / 14);      // per frenare serve un gesto chiaro
-        return TILT_BASE;
-    }
+    // gradi in avanti rispetto allo zero -> metri al secondo in più; indietro -> quanto si frena (1 = niente, 0 = fermo)
+    const curvaPiu = (d) => TILT_PIU * clamp((d - 3) / 27, 0, 1);
+    const curvaFreno = (d) => clamp(1 - (-d - 12) / 14, 0, 1);      // per frenare serve un gesto chiaro
     let colpoT = 0, scossoT = 0, ditoT = 0, media = null, neutro = null, campioni = [], filtro = null, arrivati = false;
-    function azzera() { neutro = null; campioni = []; filtro = null; tilt.vel = TILT_BASE; tilt.lato = 0; tilt.fuori = 0; }
+    function azzera() { neutro = null; campioni = []; filtro = null; tilt.piu = 0; tilt.freno = 1; tilt.lato = 0; tilt.fuori = 0; }
     function colpetto(forza) {
         if (!st || attesaBordo) return;
-        if (modo && tilt.va && Math.abs(tilt.lato) > 0.12) {          // inclinato di lato: salto sulla strada accanto
-            if (forza > COLPO_SALTO) { colpoT = performance.now(); salta(Math.sign(tilt.lato), marcia); }
+        colpoT = performance.now();
+        if (modo && tilt.va) {
+            if (Math.abs(tilt.lato) > 0.25) salta(Math.sign(tilt.lato), marcia);      // inclinato di lato: salto sulla strada accanto
+            else {                                                       // dritto: una marcia in più, senza toccare lo zero
+                tilt.marcia = Math.min(MARCE.length - 1, tilt.marcia + 1);
+                if (modo.tipo !== 'tilt') { modo = { tipo: 'tilt' }; aggiorna(); }
+            }
             return;
         }
-        colpoT = performance.now();
         azzera();                                                       // lo zero è come si tiene il telefono adesso
-        tilt.va = true; tilt.guida = false;
+        tilt.va = true; tilt.guida = false; tilt.marcia = 0;
         if (modo) { modo = { tipo: 'tilt' }; aggiorna(); }
-        else parti(davanti(vista(), 60) || davanti(vista(), 181), { tipo: 'tilt' });
+        else parti(davanti(marcia, 60) || davanti(marcia, 181), { tipo: 'tilt' });
         sgMeta = 0;
     }
     function onMoto(e) {
@@ -456,10 +468,12 @@
         if (!media) media = { x: a.x, y: a.y, z: a.z };
         const forza = l && l.x != null ? Math.hypot(l.x, l.y, l.z) : Math.max(0, Math.hypot(a.x - media.x, a.y - media.y, a.z - media.z) - 1);
         for (const c of ['x', 'y', 'z']) media[c] += (a[c] - media[c]) * 0.15;
-        if (forza > COLPO_VIA) {
+        // mentre si va, inclinare in fretta non è un colpetto: ne serve uno più deciso
+        const inMarcia = !!modo && tilt.va;
+        if (forza > (inMarcia ? COLPO_SALTO : COLPO_VIA)) {
             scossoT = ora;
             // le dita sullo schermo scuotono anche loro: non contano come colpetto
-            if (ora - colpoT > 900 && ora - ditoT > 700) colpetto(forza);
+            if (ora - colpoT > (inMarcia ? 600 : 900) && ora - ditoT > 700) colpetto(forza);
             return;
         }
         if (!tilt.va || ora - scossoT < 150 || g9 < 5) return;
@@ -480,7 +494,8 @@
             return;
         }
         tilt.lato = curvaLato(filtro.r - neutro.r);
-        tilt.vel = curvaVel(diff(filtro.p, neutro.p));
+        const avanti = diff(filtro.p, neutro.p);
+        tilt.piu = curvaPiu(avanti); tilt.freno = curvaFreno(avanti);
         // tre oscillazioni veloci dalla stessa parte: salto
         if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st) conta(tilt.fuori, 900, 3); }
         else if (tilt.fuori && tilt.lato * tilt.fuori < 0.12) tilt.fuori = 0;
@@ -565,11 +580,11 @@
         if (mangiato) { mangiato = false; return; }
         // toccando la strada rossa ci si salta sopra
         const q = e.point, rossa = pronta && mappa.queryRenderedFeatures([[q.x - 12, q.y - 12], [q.x + 12, q.y + 12]], { layers: ['accanto'] })[0];
-        if (rossa && st) { salta(rossa.properties.lato, modo ? marcia : vista()); return; }
+        if (rossa && st) { salta(rossa.properties.lato, marcia); return; }
         if (modo) { stop(); return; }                   // mentre si va, un tocco sulla mappa ferma
         vaiA(e.lngLat.lat, e.lngLat.lng);
     });
     vaiA(p.lat, p.lng, p.dir);
 
-    window.m2 = { stato: () => ({ st, cammina: !!modo, tipo: modo && modo.tipo, vel, svolta, marcia, sguardo, vista: vista(), pos: st && G.posizione(g, st) }), grafo: () => g, vaiA, tilt, curvaVel, curvaLato };
+    window.m2 = { stato: () => ({ st, cammina: !!modo, tipo: modo && modo.tipo, vel, svolta, marcia, sguardo: diff(bussola, marcia), vista: bussola, pos: st && G.posizione(g, st) }), grafo: () => g, vaiA, tilt };
 })();
