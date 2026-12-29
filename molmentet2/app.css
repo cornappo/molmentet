@@ -1,0 +1,18 @@
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#dfe6df;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#mappa{position:fixed;inset:0}
+#via,#stato{position:fixed;left:50%;transform:translateX(-50%);background:#14231b;color:#fff;padding:9px 15px;border-radius:10px;font-size:16px;line-height:1.3;width:max-content;max-width:calc(100vw - 32px);text-align:center;pointer-events:none}
+#via{top:calc(14px + env(safe-area-inset-top));font-weight:600}
+#via:empty,#stato:empty{display:none}
+#stato{bottom:calc(84px + env(safe-area-inset-bottom))}
+#centra{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(30px + env(safe-area-inset-bottom));min-height:44px;padding:0 20px;border:0;border-radius:22px;background:#d93025;color:#fff;font:600 16px system-ui,sans-serif;cursor:pointer}
+.lontano #centra{display:block}
+/* Il punto in cui si è, con le frecce attorno: tutto agganciato alla mappa */
+.qui{width:0;height:0}
+.punto{position:absolute;left:-15px;top:-15px;width:30px;height:30px;pointer-events:none}
+.f{position:absolute;width:56px;height:56px;margin:-28px;border:0;padding:0;background:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent}
+.f svg{display:block;width:100%;height:100%;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+.f path{fill:#14733c;stroke:#fff;stroke-width:5;stroke-linejoin:round;paint-order:stroke}
+.f:hover path,.f.giu path{fill:#d93025}
+.f:focus-visible{outline:3px solid #14231b;outline-offset:-4px;border-radius:12px}
+.cammina .f:not(.giu){visibility:hidden}
