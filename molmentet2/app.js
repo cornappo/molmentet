@@ -258,7 +258,7 @@
         if ($('via').textContent !== nm) $('via').textContent = nm;
         if (lineeQui && SO.distM(lineeQui, p) > 100) linee();
     }
-    const geo = (ls) => ({ type: 'FeatureCollection', features: ls.filter((l) => l.p.length > 1).map((l) => ({ type: 'Feature', properties: { tipo: l.tipo || '', forza: l.forza || 0 }, geometry: { type: 'LineString', coordinates: l.p.map((q) => [q.lng, q.lat]) } })) });
+    const geo = (ls) => ({ type: 'FeatureCollection', features: ls.filter((l) => l.p.length > 1).map((l) => ({ type: 'Feature', properties: { tipo: l.tipo || '', forza: l.forza || 0, lato: l.lato || 0 }, geometry: { type: 'LineString', coordinates: l.p.map((q) => [q.lng, q.lat]) } })) });
     function linee() {           // tutti gli archi scaricati, in verde
         if (!pronta || !g) return;
         const p = G.posizione(g, st);
@@ -274,7 +274,7 @@
         const ls = [];
         for (const v of [-1, 1]) {        // le strade accanto, su cui si può saltare
             const w = G.vicina(g, st, modo ? marcia : vista(), v);
-            if (w) ls.push({ tipo: 'accanto', p: G.tratto(g, { arco: w.arco, f: w.f, verso: -w.verso }, 25).reverse().concat(G.tratto(g, w, 60)) });
+            if (w) ls.push({ tipo: 'accanto', lato: v, p: G.tratto(g, { arco: w.arco, f: w.f, verso: -w.verso }, 25).reverse().concat(G.tratto(g, w, 60)) });
         }
         let s = st;
         if (!modo) { const u = davanti(vista(), 60); if (!u) { mappa.getSource('prossime').setData(geo(ls)); return; } s = u.st; }
@@ -310,7 +310,7 @@
             el.innerHTML = '<svg viewBox="0 0 76 76"><path d="M38 8 L66 42 L50 42 L50 66 L26 66 L26 42 L10 42 Z"/></svg>';
             el.addEventListener('pointerdown', (e) => {
                 e.preventDefault(); e.stopPropagation();
-                const ora = performance.now(), doppio = ora - toccoT < 400;
+                const ora = performance.now(), doppio = ora - toccoT < 500;
                 toccoT = ora;
                 pausa = false;
                 if (!modo) parti(u, { tipo: 'passo', resto: PASSO_M, giu: true, t: 0 });
@@ -340,14 +340,16 @@
     }
     for (const nome of ['pointerup', 'pointercancel', 'blur']) addEventListener(nome, rilascia);
 
-    /* ---- Sinistra e destra: un tocco gira un po' la vista, due (o tenendo premuto) prende la prossima strada ---- */
-    // Conta i colpi di fila dalla stessa parte; al terzo si salta sulla strada accanto
-    function conta(v, entro) {
+    /* ---- Sinistra e destra: un tocco gira un po' la vista, due saltano sulla strada accanto, tenendo premuto si prende la prossima svolta ---- */
+    // Conta i colpi di fila dalla stessa parte: due tocchi o tre oscillazioni saltano sulla strada accanto.
+    // Se lì accanto non c'è una strada, i tocchi valgono come sempre (il secondo prende la prossima svolta).
+    function conta(v, entro, quanti) {
         const ora = performance.now();
         if (tocchi.v !== v || ora - tocchi.t > entro) tocchi = { v, n: 0, t: ora, dir: modo ? marcia : norm(marcia + (tilt.guida ? 0 : sgMeta)) };
         tocchi.n++; tocchi.t = ora;
-        if (tocchi.n < 3) return false;
+        if (tocchi.n < quanti) return false;
         tocchi.n = 0;
+        if (!G.vicina(g, st, tocchi.dir, v)) return false;
         salta(v, tocchi.dir);
         return true;
     }
@@ -366,7 +368,7 @@
     }
     function lato(v) {
         if (v) { ing.lato = v; ing.latoT = girataT = performance.now(); 
-            if (st && conta(v, 500)) { ing.lato = 0; return; }
+            if (st && conta(v, 500, 2)) { ing.lato = 0; return; }
             sgMeta = modo ? clamp(sgMeta + v * SCATTO, -75, 75) : sgMeta + v * SCATTO;
             if (modo && svolta === -v) svolta = 0;                        // ripensamento
             else if (modo && sgMeta * v >= SOGLIA) svolta = v;
@@ -403,7 +405,7 @@
             if (modo) { ferma(true); salva(); disegnaFrecce(); accendi(true); }
             else sgMeta = diff(sgMeta + 180, 0), gira();                 // da fermi ci si volta
         } else {
-            const ora = performance.now(), doppio = ora - toccoT < 400;
+            const ora = performance.now(), doppio = ora - toccoT < 500;
             toccoT = ora;
             if (!modo) {
                 const u = davanti(vista(), 60);
@@ -456,7 +458,7 @@
         tilt.lato = curvaLato(filtro.r - neutro.r);
         tilt.vel = curvaVel(diff(filtro.p, neutro.p));
         // tre oscillazioni veloci dalla stessa parte: salto
-        if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st && !pausa) conta(tilt.fuori, 900); }
+        if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st && !pausa) conta(tilt.fuori, 900, 3); }
         else if (tilt.fuori && tilt.lato * tilt.fuori < 0.12) tilt.fuori = 0;
         if (st && !pausa && (tilt.lato || tilt.vel || tilt.guida)) gira();
     }
@@ -521,11 +523,14 @@
     // Un secondo tocco veloce può finire sulla mappa, perché la mappa intanto ha girato: vale lo stesso come doppio tocco
     let mangiato = false;
     $('mappa').addEventListener('pointerdown', (e) => {
-        mangiato = !e.target.closest('.f') && !!modo && performance.now() - toccoT < 400;
+        mangiato = !e.target.closest('.f') && !!modo && performance.now() - toccoT < 500;
         if (mangiato) { toccoT = performance.now(); piuForte(); }
     }, true);
     mappa.on('click', (e) => {
         if (mangiato) { mangiato = false; return; }
+        // toccando la strada rossa ci si salta sopra
+        const q = e.point, rossa = pronta && mappa.queryRenderedFeatures([[q.x - 12, q.y - 12], [q.x + 12, q.y + 12]], { layers: ['accanto'] })[0];
+        if (rossa && st) { salta(rossa.properties.lato, modo ? marcia : vista()); return; }
         if (modo) { stop(); return; }                   // mentre si va, un tocco sulla mappa ferma
         vaiA(e.lngLat.lat, e.lngLat.lng);
     });
