@@ -42,6 +42,18 @@
         return !!tags && tags.highway === 'footway' && !tags.name;
     }
 
+    // Strada «vera» (per le auto) oppure altro (ciclabili, sentieri, sterrate, vie pedonali). Se si è su una strada si tende a
+    // restare sulla strada: lo decide questo modulo solo se chi lo usa lo accende con preferisciStrade(true).
+    const NON_STRADA = { pedestrian: 1, track: 1, path: 1, footway: 1, cycleway: 1, bridleway: 1 };
+    const MARGINE_STRADA_M = 10;      // una strada entro questa distanza in più del sentiero più vicino vince sul sentiero (aggancio)
+    const PENALITA_NON_STRADA = 35;   // gradi: dalla strada, un sentiero dritto batte la strada solo se questa gira di più
+    let PREFERISCI_STRADE = false;
+    function preferisciStrade(on) { PREFERISCI_STRADE = !!on; }
+    function eStrada(g, arco) {
+        const v = g.vie[g.archi[arco].w];
+        return !(v && NON_STRADA[v.tipo]);
+    }
+
     // json: { elements: [ { type: 'way', id, nodes: [...], geometry: [{lat, lon}], tags } ] }
     function costruisciGrafo(json) {
         const nodi = new Map();       // id -> { id, lat, lng, archi: [indice] }
@@ -89,11 +101,15 @@
 
     /* ---------------- Dove sono sulle strade ---------------- */
     // Punto delle strade più vicino a (lat, lng), entro maxM metri. Ritorna { arco, f, lat, lng, d } oppure null.
-    function aggancia(g, lat, lng, maxM) {
+    // Con opz.preferisciStrada, se il punto più vicino è un sentiero/ciclabile ma una strada vera è lì accanto (entro
+    // MARGINE_STRADA_M metri in più), si aggancia alla strada: chi parte da una strada resta sulla strada. Se il punto è a meno di
+    // 2 m dal sentiero (un tocco proprio sulla ciclabile) si resta sul sentiero.
+    function aggancia(g, lat, lng, maxM, opz) {
         if (!g || !g.archi.length) return null;
         maxM = maxM || 40;
+        const sceltaStrada = !!(opz && opz.preferisciStrada);
         const kx = Math.cos(lat * RAD) * R_TERRA * RAD, ky = R_TERRA * RAD;
-        let migliore = null;
+        let migliore = null, strada = null;
         for (let i = 0; i < g.archi.length; i++) {
             const e = g.archi[i];
             const a = nodoDi(g, e.a), b = nodoDi(g, e.b);
@@ -106,7 +122,9 @@
             const px = ax + dx * f, py = ay + dy * f;
             const d = Math.sqrt(px * px + py * py);
             if (!migliore || d < migliore.d) migliore = { arco: i, f: f, d: d };
+            if (sceltaStrada && (!strada || d < strada.d) && eStrada(g, i)) strada = { arco: i, f: f, d: d };
         }
+        if (migliore && strada && strada.arco !== migliore.arco && !eStrada(g, migliore.arco) && migliore.d > 2 && strada.d <= migliore.d + MARGINE_STRADA_M) migliore = strada;   // a meno di 2 m si è proprio sul sentiero
         if (!migliore || migliore.d > maxM) return null;
         const p = puntoSuArco(g, migliore);
         migliore.lat = p.lat;
@@ -147,10 +165,12 @@
                 usata = true;
             } else {
                 let minGiro = Infinity;
+                const suStrada = PREFERISCI_STRADE && eStrada(g, arco);
                 for (const c of N.archi) {
                     if (c === arco) continue;
                     const vc = g.archi[c].a === idNodo ? 1 : -1;
-                    const giro = diffAng(rottaArco(g, c, vc), marcia);
+                    // su una strada, un sentiero/ciclabile conta come se girasse di più: la strada che continua (anche se piega) vince
+                    const giro = diffAng(rottaArco(g, c, vc), marcia) + (suStrada && !eStrada(g, c) ? PENALITA_NON_STRADA : 0);
                     if (giro < minGiro) { minGiro = giro; scelto = c; }
                 }
             }
@@ -424,6 +444,8 @@
     };
     API.lineeIntorno = lineeIntorno;
     API.svolteAvanti = svolteAvanti;
+    API.preferisciStrade = preferisciStrade;
+    API.eStrada = eStrada;
     radice.stradeOSM = API;
     if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);

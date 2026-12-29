@@ -10,6 +10,7 @@
     'use strict';
 
     const SO = window.stradeOSM;
+    if (SO && SO.preferisciStrade) SO.preferisciStrade(true);   // su una strada si resta sulla strada, se c'è anche una ciclabile accanto
     const V3 = window.vista3d;
     const $ = (id) => document.getElementById(id);
     const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -135,12 +136,12 @@
     let pronto = false;
 
     // Le strade attorno a un punto e il punto delle strade più vicino (entro maxM): { g, snap }; g null = non si scaricano
-    async function stradeQui(pos, maxM) {
+    async function stradeQui(pos, maxM, opz) {
         let gr = null;
         try { gr = await SO.carica(pos.lat, pos.lng); } catch (e) { gr = null; }
         if (!gr) return { g: null, snap: null };
         g = gr;
-        return { g: gr, snap: SO.aggancia(gr, pos.lat, pos.lng, maxM || 40) };
+        return { g: gr, snap: SO.aggancia(gr, pos.lat, pos.lng, maxM || 40, opz) };
     }
 
     // Prepara il tratto di strada attorno a pos, nella direzione scelta da 'scelta(lista)' (o quella più vicina a 'dir'),
@@ -183,7 +184,8 @@
     // Va in un punto: sulla strada di OpenStreetMap più vicina (entro maxM). Ritorna true se ci è andato.
     async function vaiAlPunto(lat, lng, opz) {
         opz = opz || {};
-        const q = await stradeQui({ lat: lat, lng: lng }, opz.maxM || RAGGIO_PUNTO_M);
+        // Un punto dato da fuori (partenza, tocco sulla mappa): se è vicino a una strada vera si parte dalla strada, non da una ciclabile accanto
+        const q = await stradeQui({ lat: lat, lng: lng }, opz.maxM || RAGGIO_PUNTO_M, { preferisciStrada: true });
         if (!q.g) { avviso('Non riesco a scaricare le strade: riprova fra poco.'); return false; }
         if (!q.snap) { avviso('Qui non ci sono strade di OpenStreetMap.'); return false; }
         const dir = typeof opz.dir === 'number' ? opz.dir : marcia;
