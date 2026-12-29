@@ -9,7 +9,7 @@
     const VEL = 9;                      // metri al secondo di un passo
     const VEL_MAX = 25;                 // tenendo premuto si accelera piano fin qui
     const CORSA = [15, 20, 25];         // doppio tocco: si parte da soli; ogni altro tocco, una marcia in più
-    const TILT_MAX = 20;                // telefono tutto inclinato in avanti
+    const TILT_BASE = 8, TILT_MAX = 25; // dopo il colpetto si va a 8 m/s; inclinando in avanti si sale fino a 25
     const SCATTO = 18;                  // gradi: un tocco a sinistra o a destra gira solo un po' la vista
     const SOGLIA = 28;                  // gradi: girando più di così si prende la prossima strada da quella parte
     const CERCA_M = 120;                // quanto avanti si cerca la svolta
@@ -28,11 +28,10 @@
     let sguardo = 0, sgMeta = 0; // quanto si guarda di lato rispetto alla strada, e dove si vuole arrivare
     let svolta = 0;              // -1 / 0 / 1: si vuole girare da quella parte appena c'è una strada
     let armato = true;           // dopo una svolta inclinando bisogna raddrizzare il telefono prima della prossima
-    let pausa = false;           // «Fermati» mentre si guida inclinando
     let segue = true;            // la mappa segue il punto (finché non la si trascina)
     let raf = 0, ultimoT = 0, girataT = 0;
     const ing = { lato: 0, latoT: 0 };                 // tasti sinistra/destra
-    const tilt = { on: false, lato: 0, vel: 0 };       // inclinazione
+    const tilt = { on: false, va: false, lato: 0, vel: TILT_BASE };   // inclinazione; va: si è partiti con un colpetto
     let tocchi = { v: 0, n: 0, t: 0, dir: 0 };         // tocchi (o oscillazioni) di fila dalla stessa parte
     let scivola = null;                                // dopo un salto la mappa scivola sulla strada nuova { dlat, dlng, t }
     const centri = new WeakMap();
@@ -135,8 +134,7 @@
         aggiorna();
     }
     function aggiorna() {
-        cl.toggle('corre', !!modo && (modo.tipo === 'corsa' || modo.tipo === 'tilt') || (pausa && tilt.on));
-        $('stop').textContent = pausa && tilt.on ? 'Riparti' : 'Fermati';
+        cl.toggle('corre', !!modo && (modo.tipo === 'corsa' || modo.tipo === 'tilt'));
         cl.toggle('svolta-sx', svolta < 0); cl.toggle('svolta-dx', svolta > 0);
         cl.toggle('lontano', !segue);
     }
@@ -162,11 +160,12 @@
         sterza(dt, ora);
 
         // Inclinando in avanti da fermi si parte verso dove si guarda
-        const spinge = tilt.on && !pausa && tilt.vel > 0;
+        const spinge = tilt.on && tilt.va && tilt.vel > 0;
         if (!modo && spinge && !attesaBordo) {
             const u = davanti(vista(), 60);
             if (u) parti(u, { tipo: 'tilt' });
-            else if (!$('stato').textContent) stato(G.uscite(g, st).length > 1 ? 'Inclina a destra o a sinistra per scegliere la strada.' : 'La strada finisce qui: tocca la freccia per tornare indietro.', 2500);
+            else if (G.uscite(g, st).length < 2) { tilt.va = false; tilt.guida = false; stato('La strada finisce qui: un colpetto per tornare indietro.', 4000); }
+            else if (!$('stato').textContent) stato('Inclina a destra o a sinistra per scegliere la strada.', 2500);
         }
         if (modo) cammina(dt);
         if (scivola && (scivola.t -= dt / 0.45) <= 0) scivola = null;
@@ -187,7 +186,7 @@
             girataT = ora;
             if (ora - ing.latoT > 250) sgMeta += ing.lato * 75 * dt;      // tenendo premuto si gira sempre di più
             if (modo) sgMeta = clamp(sgMeta, -75, 75);
-        } else if (tilt.on && !pausa && (tilt.lato || tilt.guida)) {
+        } else if (tilt.on && tilt.va && (tilt.lato || tilt.guida)) {
             tilt.guida = tilt.lato !== 0;                                 // la vista segue l'inclinazione, in proporzione
             sgMeta = tilt.lato * 60;
         } else if (modo && ora - girataT > 900) {
@@ -212,7 +211,7 @@
         }
         if (modo.tipo === 'tieni') modo.t += dt;
         const vuole = modo.tipo === 'passo' ? VEL : modo.tipo === 'tieni' ? Math.min(VEL_MAX, VEL + modo.t * 5)
-            : modo.tipo === 'corsa' ? CORSA[modo.marcia] : pausa ? 0 : tilt.vel;
+            : modo.tipo === 'corsa' ? CORSA[modo.marcia] : tilt.va ? tilt.vel : 0;
         vel += (vuole - vel) * (1 - Math.exp(-dt / (vuole > vel ? 0.45 : 0.25)));      // accelera e frena in modo dolce
         if (modo.tipo === 'passo') vel = Math.max(vel, 4);
         let m = vel * dt;
@@ -235,6 +234,7 @@
         if (r.stop || spento || (passo && !modo.giu && modo.resto <= 1e-6)) {
             if (r.stop) marcia = norm(marcia + diff(G.rottaDi(g, st), marcia));
             ferma(!!r.stop || spento);
+            if (spento) { tilt.va = false; tilt.guida = false; stato('Fermo: un colpetto per ripartire.', 2500); }
             if (r.stop === 'fine') stato('La strada finisce qui.', 2500);
             if (r.stop === 'bordo') { attesaBordo = true; stato('Carico le strade…'); }
             vel = 0;
@@ -312,7 +312,7 @@
                 e.preventDefault(); e.stopPropagation();
                 const ora = performance.now(), doppio = ora - toccoT < 500;
                 toccoT = ora;
-                pausa = false;
+                if (!modo) tilt.va = false;
                 if (!modo) parti(u, { tipo: 'passo', resto: PASSO_M, giu: true, t: 0 });
                 else if (!doppio && modo.tipo === 'passo') modo.resto += PASSO_M;     // tocchi lenti: un altro passo
                 if (doppio || modo.tipo === 'corsa') piuForte();
@@ -384,8 +384,7 @@
         b.addEventListener('contextmenu', (e) => e.preventDefault());
     }
     function stop() {
-        if (pausa) { pausa = false; aggiorna(); gira(); return; }
-        if (tilt.on) pausa = true;
+        tilt.va = false; tilt.guida = false;
         if (modo) { ferma(true); salva(); disegnaFrecce(); accendi(true); }
         aggiorna();
     }
@@ -400,9 +399,9 @@
         e.preventDefault();
         if (e.repeat || !st) return;
         if (k === 'sx' || k === 'dx') lato(k === 'dx' ? 1 : -1);
-        else if (k === 'stop') { if (modo || pausa) stop(); }
+        else if (k === 'stop') { if (modo) stop(); }
         else if (k === 'giu') {
-            if (modo) { ferma(true); salva(); disegnaFrecce(); accendi(true); }
+            if (modo) stop();
             else sgMeta = diff(sgMeta + 180, 0), gira();                 // da fermi ci si volta
         } else {
             const ora = performance.now(), doppio = ora - toccoT < 500;
@@ -422,69 +421,96 @@
     });
     addEventListener('blur', () => lato(0));
 
-    /* ---- Inclinazione: progressiva, dalla posizione in cui si tiene il telefono quando la si accende ---- */
+    /* ---- Inclinazione. Un colpetto fa partire, comunque si tenga il telefono: quella posizione diventa lo zero.
+       Da lì: un po' in avanti si accelera, indietro si frena, di lato si gira. ---- */
     const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const COLPO_VIA = 14, COLPO_SALTO = 17;           // m/s² (fermo sono 9,8)
     const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
-    const curvaVel = (d) => (d < 6 ? 0 : 1 + (TILT_MAX - 1) * Math.pow(Math.min(1, (d - 6) / 34), 1.4));
-    const COLPO = 18;                                 // m/s² (fermo sono 9,8; camminando di solito si resta sotto 15)
-    let colpoT = 0;
-    let neutro = null, campioni = [], filtro = null, arrivati = false;
+    // gradi in avanti (+) o indietro (-) rispetto allo zero -> metri al secondo
+    function curvaVel(d) {
+        if (d > 3) return TILT_BASE + (TILT_MAX - TILT_BASE) * Math.pow(Math.min(1, (d - 3) / 22), 1.1);
+        if (d < -6) return TILT_BASE * Math.max(0, 1 - (-d - 6) / 12);
+        return TILT_BASE;
+    }
+    let colpoT = 0, scossoT = 0, neutro = null, campioni = [], filtro = null, arrivati = false;
+    function azzera() { neutro = null; campioni = []; filtro = null; tilt.vel = TILT_BASE; tilt.lato = 0; tilt.fuori = 0; }
+    function colpetto(forza) {
+        if (!st || attesaBordo) return;
+        if (modo && tilt.va && Math.abs(tilt.lato) > 0.12) {          // inclinato di lato: salto sulla strada accanto
+            if (forza > COLPO_SALTO) { colpoT = performance.now(); salta(Math.sign(tilt.lato), marcia); }
+            return;
+        }
+        colpoT = performance.now();
+        azzera();                                                       // lo zero è come si tiene il telefono adesso
+        tilt.va = true; tilt.guida = false;
+        if (modo) { modo = { tipo: 'tilt' }; aggiorna(); }
+        else parti(davanti(vista(), 60) || davanti(vista(), 181), { tipo: 'tilt' });
+        sgMeta = 0;
+    }
     function onMoto(e) {
         const a = e.accelerationIncludingGravity;
         if (!a || a.x == null || a.y == null || a.z == null) return;
         arrivati = true;
-        // Un colpetto secco (il telefono «salta») mentre è inclinato da un lato: si salta sulla strada accanto da quella parte.
-        // I campioni scossi non contano per l'inclinazione: la gravità lì non si legge.
-        const forza = Math.hypot(a.x, a.y, a.z);
-        if (forza > 14 || forza < 6) {
-            const ora = performance.now();
-            if (forza > COLPO && neutro && st && !pausa && Math.abs(tilt.lato) > 0.12 && ora - colpoT > 900) { colpoT = ora; salta(Math.sign(tilt.lato), marcia); }
+        const ora = performance.now(), forza = Math.hypot(a.x, a.y, a.z);
+        if (forza > 13 || forza < 6.5) {                                // scosso: qui la gravità non si legge
+            scossoT = ora;
+            if (forza > COLPO_VIA && ora - colpoT > 900) colpetto(forza);
             return;
         }
+        if (!tilt.va || ora - scossoT < 150) return;
         const k = IOS ? -1 : 1, gx = k * a.x, gy = k * a.y, gz = k * a.z;       // su iOS i segni sono opposti
         const o = norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
         const [sx, sy] = o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
-        const roll = -Math.asin(clamp(sx / 9.81, -1, 1)) * 180 / Math.PI;         // + = destra
+        const roll = -Math.asin(clamp(sx / forza, -1, 1)) * 180 / Math.PI;        // + = destra
         const pitch = Math.atan2(gz, sy) * 180 / Math.PI;                          // + = parte alta lontana da chi guarda
+        if (filtro && filtro.o !== o) azzera();                                     // schermo ruotato: nuovo zero
         if (!filtro) filtro = { r: roll, p: pitch, o };
-        if (filtro.o !== o) { filtro = { r: roll, p: pitch, o }; neutro = null; campioni = []; tilt.vel = tilt.lato = 0; }   // telefono ruotato: si riparte da qui
         filtro.r += (roll - filtro.r) * 0.25; filtro.p += diff(pitch, filtro.p) * 0.25;
         if (!neutro) {
-            if (campioni.length && (Math.abs(filtro.r - campioni[0].r) > 4 || Math.abs(diff(filtro.p, campioni[0].p)) > 4)) campioni = [];
-            campioni.push({ r: filtro.r, p: filtro.p });
-            if (campioni.length >= 20) { neutro = campioni[campioni.length - 1]; stato('Pronto: inclina in avanti per andare, di lato per girare.', 3500); }
+            campioni.push(1);
+            if (campioni.length >= 12) neutro = { r: filtro.r, p: filtro.p };
             return;
         }
         tilt.lato = curvaLato(filtro.r - neutro.r);
         tilt.vel = curvaVel(diff(filtro.p, neutro.p));
         // tre oscillazioni veloci dalla stessa parte: salto
-        if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st && !pausa) conta(tilt.fuori, 900, 3); }
+        if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st) conta(tilt.fuori, 900, 3); }
         else if (tilt.fuori && tilt.lato * tilt.fuori < 0.12) tilt.fuori = 0;
-        if (st && !pausa && (tilt.lato || tilt.vel || tilt.guida)) gira();
+        if (st) gira();
     }
+    const TILT = 'molmentet2_inclina';
+    const ricorda = (v) => { try { localStorage.setItem(TILT, v); } catch (e) { /* senza memoria */ } };
     function spegniTilt() {
         removeEventListener('devicemotion', onMoto);
-        tilt.on = false; tilt.lato = tilt.vel = 0; tilt.guida = false; pausa = false;
+        tilt.on = tilt.va = tilt.guida = false; azzera();
         if (modo && modo.tipo === 'tilt') { ferma(true); disegnaFrecce(); }
         if (st) { sgMeta = 0; gira(); }
-        $('inclina').setAttribute('aria-pressed', 'false'); $('inclina').textContent = 'Guida inclinando';
+        $('inclina').setAttribute('aria-pressed', 'false'); $('inclina').textContent = 'Guida col telefono';
         aggiorna();
     }
-    $('inclina').addEventListener('click', async () => {
-        if (tilt.on) { spegniTilt(); return; }
+    async function accendiTilt(zitto) {
+        if (tilt.on) return;
         if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
             let ok = false;
             try { ok = (await DeviceMotionEvent.requestPermission()) === 'granted'; } catch (e) { /* negato */ }
-            if (!ok) { stato('Il telefono non ha dato il permesso per i sensori.', 4000); return; }
+            if (!ok) { if (!zitto) stato('Il telefono non ha dato il permesso per i sensori.', 4000); return; }
         }
-        neutro = null; campioni = []; filtro = null; arrivati = false;
-        tilt.on = true; pausa = false;
+        azzera(); arrivati = false; tilt.on = true; tilt.va = false;
         addEventListener('devicemotion', onMoto);
-        $('inclina').setAttribute('aria-pressed', 'true'); $('inclina').textContent = 'Spegni inclinazione';
-        stato('Tieni il telefono fermo un attimo, come ti viene comodo…');
-        setTimeout(() => { if (tilt.on && !arrivati) { spegniTilt(); stato('I sensori di questo telefono non rispondono.', 4000); } }, 2500);
-    });
-    if (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0) cl.add('touch');
+        $('inclina').setAttribute('aria-pressed', 'true'); $('inclina').textContent = 'Telefono: acceso';
+        if (!zitto) stato('Dai un colpetto al telefono per partire.', 5000);
+        setTimeout(() => { if (tilt.on && !arrivati) { spegniTilt(); if (!zitto) stato('I sensori di questo telefono non rispondono.', 4000); } }, 2500);
+    }
+    $('inclina').addEventListener('click', () => { if (tilt.on) { spegniTilt(); ricorda('0'); } else { accendiTilt(false); ricorda('1'); } });
+    if (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0) {
+        cl.add('touch');
+        // Già acceso la volta scorsa (o il telefono non chiede permessi): si riaccende da solo, con un tocco se serve il permesso
+        let prima = null;
+        try { prima = localStorage.getItem(TILT); } catch (e) { /* ignorato */ }
+        const chiede = !!(window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function');
+        if (prima !== '0' && !chiede) accendiTilt(true);
+        else if (prima === '1') addEventListener('click', (e) => { if (e.target.id !== 'inclina') accendiTilt(true); }, { once: true });
+    }
 
     /* ---- Avvio ---- */
     const q = new URLSearchParams(location.search);
