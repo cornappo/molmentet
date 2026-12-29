@@ -179,9 +179,10 @@
         bussola = Math.abs(gu) < 0.1 ? norm(alto) : norm(bussola + clamp(gu * (1 - Math.exp(-dt / 0.25)), -220 * dt, 220 * dt));
         mostra();
         accendi(false);
-        if (st) rinnova();
+        rinnova();
+        chiediFoto(false);
         if (modo || scivola || ing.lato || Math.abs(sgMeta) > 0.05 || Math.abs(diff(marcia, bussola)) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
-        else accendi(true);
+        else { accendi(true); chiediFoto(true); }
     }
 
     function sterza(dt, ora) {
@@ -246,14 +247,22 @@
 
     /* ---- Mappa ---- */
     let mappa = null, pronta = false, segno = null, lineeQui = null, ultimaMappa = '';
+    let fotoT = 0;
+    function chiediFoto(forza) {
+        const ora = performance.now();
+        if (!forza && ora - fotoT < 90) return;
+        fotoT = ora;
+        const sv = svolta ? piano() : null;
+        foto.aggiorna(G.posizione(g, st), marcia, vel, G.tratto(g, st, Math.max(130, vel * 6.5), sv));
+    }
     function mostra() {
         const p = G.posizione(g, st), b = vista(), k = scivola ? scivola.t * scivola.t : 0;
         const ll = [p.lng + (scivola ? scivola.dlng * k : 0), p.lat + (scivola ? scivola.dlat * k : 0)];
-        const firma = ll + ',' + b.toFixed(2) + segue;
+        const firma = ll + ',' + b.toFixed(2) + segue + $('mappa').clientHeight + ',' + $('mappa').clientWidth;
         if (firma !== ultimaMappa) {                    // da fermi non si tocca la mappa: la si può spostare e ingrandire
             ultimaMappa = firma;
             segno.setLngLat(ll);
-            if (segue) mappa.jumpTo({ center: ll, bearing: b, padding: { top: Math.round(innerHeight * 0.28), bottom: 0, left: 0, right: 0 } });
+            if (segue) mappa.jumpTo({ center: ll, bearing: b, padding: { top: Math.round($('mappa').clientHeight * (foto.visibile() ? 0.2 : 0.28)), bottom: 0, left: 0, right: 0 } });
         }
         posaFrecce();
         const kmh = modo ? Math.round(vel * 3.6 / 5) * 5 : 0, nm = G.nome(g, st.arco) + (kmh ? ' · ' + kmh + ' km/h' : '');
@@ -554,17 +563,25 @@
     } catch (e) { stato('Questo browser non riesce a mostrare la mappa.'); return; }
     mappa.touchZoomRotate.disableRotation();
     segno = new maplibregl.Marker({ element: qui, rotationAlignment: 'viewport' }).setLngLat([p.lng, p.lat]).addTo(mappa);
+    function puntiFoto() {       // dove ci sono foto: puntini viola
+        if (pronta) mappa.getSource('foto').setData({ type: 'FeatureCollection', features: foto.punti().map((f) => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [f.lng, f.lat] } })) });
+    }
+    foto.alCambio((che) => { if (che === 'punti') puntiFoto(); else { mappa.resize(); if (st) { mostra(); gira(); } } });
+    addEventListener('resize', () => { if (st) requestAnimationFrame(() => { mappa.resize(); mostra(); }); });
     function strati() {
         if (pronta) return;
         const primaScritte = (mappa.getStyle().layers.find((l) => l.type === 'symbol') || {}).id;
         const tondo = { 'line-cap': 'round', 'line-join': 'round' };
         mappa.addSource('archi', { type: 'geojson', data: geo([]) });
+        mappa.addSource('foto', { type: 'geojson', data: geo([]) });
         mappa.addSource('prossime', { type: 'geojson', data: geo([]) });
         mappa.addLayer({ id: 'archi', type: 'line', source: 'archi', layout: tondo, paint: { 'line-color': '#1fa85a', 'line-width': 2.5, 'line-opacity': 0.5 } }, primaScritte);
         mappa.addLayer({ id: 'accanto', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'accanto'], layout: tondo, paint: { 'line-color': '#e0202a', 'line-width': 16, 'line-opacity': 0.32 } }, primaScritte);
         mappa.addLayer({ id: 'altre', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'altra'], layout: tondo, paint: { 'line-color': '#ff8a00', 'line-width': 8, 'line-opacity': ['get', 'forza'] } }, primaScritte);
         mappa.addLayer({ id: 'mia', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'mia'], layout: tondo, paint: { 'line-color': '#0b8a45', 'line-width': 8, 'line-opacity': 0.85 } }, primaScritte);
+        mappa.addLayer({ id: 'foto', type: 'circle', source: 'foto', paint: { 'circle-radius': 3, 'circle-color': '#6a3fd0', 'circle-opacity': 0.65 } }, primaScritte);
         pronta = true;
+        puntiFoto();
         if (st) { linee(); accendi(true); }
     }
     mappa.on('style.load', strati);

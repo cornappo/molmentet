@@ -25,3 +25,27 @@ button:focus-visible{outline:3px solid #ff9f1c;outline-offset:2px}
 .f:hover path,.f.giu path{fill:#d93025}
 .f:focus-visible{outline:3px solid #14231b;outline-offset:-4px;border-radius:12px}
 .cammina .f:not(.attiva){visibility:hidden}
+/* Foto: in alto sul telefono dritto, a sinistra se lo schermo è largo */
+#foto{position:fixed;left:0;top:0;width:100%;height:42%;overflow:hidden;background:#14231b;visibility:hidden;opacity:0;transition:opacity .25s,visibility .25s}
+.con-foto #foto{visibility:visible;opacity:1}
+.con-foto #mappa{top:42%}
+.foto-grande #foto{height:62%}
+.con-foto.foto-grande #mappa{top:62%}
+.strato{position:absolute;inset:0;background-size:cover;background-repeat:repeat-x;opacity:0;transition:opacity .3s;transform-origin:50% 55%;will-change:transform,opacity;pointer-events:none}
+.strato.si{opacity:1;pointer-events:auto;cursor:pointer}
+#foto a{position:absolute;left:8px;bottom:6px;color:#fff;font-size:12px;text-decoration:none;background:rgba(20,35,27,.75);padding:3px 8px;border-radius:6px}
+#tasto-foto{position:fixed;right:14px;top:calc(12px + env(safe-area-inset-top));min-height:44px;padding:0 16px;border:0;border-radius:22px;background:#14231b;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer;touch-action:manipulation}
+#tasto-foto[aria-pressed=true]{background:#14733c}
+.con-foto #via{top:calc(42% + 10px)}
+.con-foto.foto-grande #via{top:calc(62% + 10px)}
+@media (min-aspect-ratio:1/1){
+#foto{width:50%;height:100%}
+.con-foto #mappa{top:0;left:50%}
+.con-foto.foto-grande #mappa{top:0;left:66%}
+.foto-grande #foto{width:66%;height:100%}
+.con-foto #via,.con-foto.foto-grande #via{top:14px}
+.con-foto :is(#via,#stato,#barra){left:75%;max-width:44vw}
+.con-foto #sx{left:calc(50% + 18px)}
+.con-foto.foto-grande :is(#via,#stato,#barra){left:83%;max-width:30vw}
+.con-foto.foto-grande #sx{left:calc(66% + 18px)}
+}
