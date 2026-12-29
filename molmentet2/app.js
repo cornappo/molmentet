@@ -424,11 +424,21 @@
     const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
     const curvaVel = (d) => (d < 6 ? 0 : 1 + (TILT_MAX - 1) * Math.pow(Math.min(1, (d - 6) / 34), 1.4));
+    const COLPO = 18;                                 // m/s² (fermo sono 9,8; camminando di solito si resta sotto 15)
+    let colpoT = 0;
     let neutro = null, campioni = [], filtro = null, arrivati = false;
     function onMoto(e) {
         const a = e.accelerationIncludingGravity;
         if (!a || a.x == null || a.y == null || a.z == null) return;
         arrivati = true;
+        // Un colpetto secco (il telefono «salta») mentre è inclinato da un lato: si salta sulla strada accanto da quella parte.
+        // I campioni scossi non contano per l'inclinazione: la gravità lì non si legge.
+        const forza = Math.hypot(a.x, a.y, a.z);
+        if (forza > 14 || forza < 6) {
+            const ora = performance.now();
+            if (forza > COLPO && neutro && st && !pausa && Math.abs(tilt.lato) > 0.12 && ora - colpoT > 900) { colpoT = ora; salta(Math.sign(tilt.lato), marcia); }
+            return;
+        }
         const k = IOS ? -1 : 1, gx = k * a.x, gy = k * a.y, gz = k * a.z;       // su iOS i segni sono opposti
         const o = norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
         const [sx, sy] = o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
