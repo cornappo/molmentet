@@ -116,6 +116,29 @@
         }
         return ripiego;
     }
+    // La strada accanto, da un lato (1 = destra, -1 = sinistra) di chi guarda verso 'dir': quella su cui si può saltare.
+    // Dev'essere di fianco (non davanti), entro 80 m, un'altra via, e andare più o meno nello stesso senso.
+    // Ritorna lo stato già su quell'arco, rivolto come prima, o null.
+    function vicina(g, st, dir, lato) {
+        const p = posizione(g, st), K = Math.PI / 180, ky = 6371000 * K, kx = ky * Math.cos(p.lat * K);
+        const fx = Math.sin(dir * K), fy = Math.cos(dir * K), mia = g.archi[st.arco].w, strada = SO.eStrada(g, st.arco);
+        let meglio = null, min = Infinity;
+        for (let i = 0; i < g.archi.length; i++) {
+            const e = g.archi[i];
+            if (e.w === mia || e.len < 1) continue;
+            const a = nodo(g, e.a), b = nodo(g, e.b);
+            const ax = (a.lng - p.lng) * kx, ay = (a.lat - p.lat) * ky, dx = (b.lng - a.lng) * kx, dy = (b.lat - a.lat) * ky;
+            const f = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy)));
+            const x = ax + dx * f, y = ay + dy * f;
+            const fianco = lato * (x * fy - y * fx), avanti = x * fx + y * fy;
+            if (fianco < 3 || fianco > 80 || Math.abs(avanti) > fianco * 0.7 + 3) continue;
+            const cos = (dx * fx + dy * fy) / Math.hypot(dx, dy);
+            if (Math.abs(cos) < 0.7) continue;                               // di traverso: non è una strada accanto
+            const voto = Math.hypot(x, y) + (strada && !SO.eStrada(g, i) ? 25 : 0);
+            if (voto < min) { min = voto; meglio = { arco: i, f: f, verso: cos > 0 ? 1 : -1 }; }
+        }
+        return meglio;
+    }
     // La linea da percorrere per 'metri' (per disegnarla)
     function tratto(g, st, metri, svolta) {
         const punti = [posizione(g, st)];
@@ -145,7 +168,7 @@
         }
         return null;
     }
-    const API = { posizione, rottaDi, nodoQui, uscite, avanza, aggancia, trasferisci, direzione, nome, eIncrocio, esciDa, incroci, svoltaDa, tratto };
+    const API = { posizione, rottaDi, nodoQui, uscite, avanza, aggancia, trasferisci, direzione, nome, eIncrocio, esciDa, incroci, svoltaDa, tratto, vicina };
     radice.grafoOSM = API;
     if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);

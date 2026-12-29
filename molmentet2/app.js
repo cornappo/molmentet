@@ -33,6 +33,8 @@
     let raf = 0, ultimoT = 0, girataT = 0;
     const ing = { lato: 0, latoT: 0 };                 // tasti sinistra/destra
     const tilt = { on: false, lato: 0, vel: 0 };       // inclinazione
+    let tocchi = { v: 0, n: 0, t: 0, dir: 0 };         // tocchi (o oscillazioni) di fila dalla stessa parte
+    let scivola = null;                                // dopo un salto la mappa scivola sulla strada nuova { dlat, dlng, t }
     const centri = new WeakMap();
     const vista = () => norm(marcia + sguardo);
 
@@ -167,6 +169,7 @@
             else if (!$('stato').textContent) stato(G.uscite(g, st).length > 1 ? 'Inclina a destra o a sinistra per scegliere la strada.' : 'La strada finisce qui: tocca la freccia per tornare indietro.', 2500);
         }
         if (modo) cammina(dt);
+        if (scivola && (scivola.t -= dt / 0.45) <= 0) scivola = null;
 
         // La vista: la strada davanti, più lo sguardo girato
         const gu = diff(sgMeta, 0) - sguardo;
@@ -175,7 +178,7 @@
         mostra();
         accendi(false);
         if (st) rinnova();
-        if (modo || ing.lato || Math.abs(diff(sgMeta, 0) - sguardo) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
+        if (modo || scivola || ing.lato || Math.abs(diff(sgMeta, 0) - sguardo) > 0.05 || spinge) raf = requestAnimationFrame(quadro);
         else accendi(true);
     }
 
@@ -242,8 +245,9 @@
     /* ---- Mappa ---- */
     let mappa = null, pronta = false, segno = null, lineeQui = null, ultimaMappa = '';
     function mostra() {
-        const p = G.posizione(g, st), ll = [p.lng, p.lat], b = vista();
-        const firma = p.lat + ',' + p.lng + ',' + b.toFixed(2) + segue;
+        const p = G.posizione(g, st), b = vista(), k = scivola ? scivola.t * scivola.t : 0;
+        const ll = [p.lng + (scivola ? scivola.dlng * k : 0), p.lat + (scivola ? scivola.dlat * k : 0)];
+        const firma = ll + ',' + b.toFixed(2) + segue;
         if (firma !== ultimaMappa) {                    // da fermi non si tocca la mappa: la si può spostare e ingrandire
             ultimaMappa = firma;
             segno.setLngLat(ll);
@@ -267,11 +271,15 @@
         const ora = performance.now();
         if (!pronta || !st || (!forza && ora - accesoT < 120)) return;
         accesoT = ora;
+        const ls = [];
+        for (const v of [-1, 1]) {        // le strade accanto, su cui si può saltare
+            const w = G.vicina(g, st, modo ? marcia : vista(), v);
+            if (w) ls.push({ tipo: 'accanto', p: G.tratto(g, { arco: w.arco, f: w.f, verso: -w.verso }, 25).reverse().concat(G.tratto(g, w, 60)) });
+        }
         let s = st;
-        if (!modo) { const u = davanti(vista(), 60); if (!u) { mappa.getSource('prossime').setData(geo([])); return; } s = u.st; }
+        if (!modo) { const u = davanti(vista(), 60); if (!u) { mappa.getSource('prossime').setData(geo(ls)); return; } s = u.st; }
         const oriz = clamp(vel * 5, 70, 130);
         const lista = G.incroci(g, s, svolta ? CERCA_M : oriz, oltreBordo), sv = svolta ? G.svoltaDa(g, lista, svolta) : null;
-        const ls = [];
         for (const x of lista) {
             if (x.dist <= oriz) for (const i of x.altri) if (!sv || sv.arco !== i) ls.push({ tipo: 'altra', forza: 1 - 0.75 * x.dist / oriz, p: G.tratto(g, G.esciDa(g, i, x.nodo), 40) });
             if (sv && sv.nodo === x.nodo) break;
@@ -333,8 +341,32 @@
     for (const nome of ['pointerup', 'pointercancel', 'blur']) addEventListener(nome, rilascia);
 
     /* ---- Sinistra e destra: un tocco gira un po' la vista, due (o tenendo premuto) prende la prossima strada ---- */
+    // Conta i colpi di fila dalla stessa parte; al terzo si salta sulla strada accanto
+    function conta(v, entro) {
+        const ora = performance.now();
+        if (tocchi.v !== v || ora - tocchi.t > entro) tocchi = { v, n: 0, t: ora, dir: modo ? marcia : norm(marcia + (tilt.guida ? 0 : sgMeta)) };
+        tocchi.n++; tocchi.t = ora;
+        if (tocchi.n < 3) return false;
+        tocchi.n = 0;
+        salta(v, tocchi.dir);
+        return true;
+    }
+    function salta(v, dir) {
+        const s = G.vicina(g, st, dir, v);
+        svolta = 0; sgMeta = 0;
+        if (!s) { stato(v > 0 ? 'Qui a destra non c\'è una strada vicina.' : 'Qui a sinistra non c\'è una strada vicina.', 1800); aggiorna(); gira(); return; }
+        const da = G.posizione(g, st), b = vista();
+        st = s;
+        const a = G.posizione(g, st);
+        scivola = { dlat: da.lat - a.lat, dlng: da.lng - a.lng, t: 1 };
+        marcia = G.direzione(g, st, 12); sguardo = diff(b, marcia); armato = false;
+        if (modo && modo.tipo === 'passo') modo.resto = Math.max(modo.resto, 6);
+        aggiorna(); linee(); accendi(true); if (!modo) { salva(); disegnaFrecce(); }
+        gira();
+    }
     function lato(v) {
         if (v) { ing.lato = v; ing.latoT = girataT = performance.now(); 
+            if (st && conta(v, 500)) { ing.lato = 0; return; }
             sgMeta = modo ? clamp(sgMeta + v * SCATTO, -75, 75) : sgMeta + v * SCATTO;
             if (modo && svolta === -v) svolta = 0;                        // ripensamento
             else if (modo && sgMeta * v >= SOGLIA) svolta = v;
@@ -413,6 +445,9 @@
         }
         tilt.lato = curvaLato(filtro.r - neutro.r);
         tilt.vel = curvaVel(diff(filtro.p, neutro.p));
+        // tre oscillazioni veloci dalla stessa parte: salto
+        if (Math.abs(tilt.lato) > 0.3 && !tilt.fuori) { tilt.fuori = Math.sign(tilt.lato); if (st && !pausa) conta(tilt.fuori, 900); }
+        else if (tilt.fuori && tilt.lato * tilt.fuori < 0.12) tilt.fuori = 0;
         if (st && !pausa && (tilt.lato || tilt.vel || tilt.guida)) gira();
     }
     function spegniTilt() {
@@ -464,6 +499,7 @@
         mappa.addSource('archi', { type: 'geojson', data: geo([]) });
         mappa.addSource('prossime', { type: 'geojson', data: geo([]) });
         mappa.addLayer({ id: 'archi', type: 'line', source: 'archi', layout: tondo, paint: { 'line-color': '#1fa85a', 'line-width': 2.5, 'line-opacity': 0.5 } }, primaScritte);
+        mappa.addLayer({ id: 'accanto', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'accanto'], layout: tondo, paint: { 'line-color': '#e0202a', 'line-width': 16, 'line-opacity': 0.32 } }, primaScritte);
         mappa.addLayer({ id: 'altre', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'altra'], layout: tondo, paint: { 'line-color': '#ff8a00', 'line-width': 8, 'line-opacity': ['get', 'forza'] } }, primaScritte);
         mappa.addLayer({ id: 'mia', type: 'line', source: 'prossime', filter: ['==', ['get', 'tipo'], 'mia'], layout: tondo, paint: { 'line-color': '#0b8a45', 'line-width': 8, 'line-opacity': 0.85 } }, primaScritte);
         pronta = true;
