@@ -424,15 +424,15 @@
     /* ---- Inclinazione. Un colpetto fa partire, comunque si tenga il telefono: quella posizione diventa lo zero.
        Da lì: un po' in avanti si accelera, indietro si frena, di lato si gira. ---- */
     const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const COLPO_VIA = 14, COLPO_SALTO = 17;           // m/s² (fermo sono 9,8)
+    const COLPO_VIA = 2.5, COLPO_SALTO = 5;           // m/s² oltre la gravità: basta un gesto leggero
     const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
     // gradi in avanti (+) o indietro (-) rispetto allo zero -> metri al secondo
     function curvaVel(d) {
         if (d > 3) return TILT_BASE + (TILT_MAX - TILT_BASE) * Math.pow(Math.min(1, (d - 3) / 22), 1.1);
-        if (d < -6) return TILT_BASE * Math.max(0, 1 - (-d - 6) / 12);
+        if (d < -12) return TILT_BASE * Math.max(0, 1 - (-d - 12) / 14);      // per frenare serve un gesto chiaro
         return TILT_BASE;
     }
-    let colpoT = 0, scossoT = 0, neutro = null, campioni = [], filtro = null, arrivati = false;
+    let colpoT = 0, scossoT = 0, ditoT = 0, media = null, neutro = null, campioni = [], filtro = null, arrivati = false;
     function azzera() { neutro = null; campioni = []; filtro = null; tilt.vel = TILT_BASE; tilt.lato = 0; tilt.fuori = 0; }
     function colpetto(forza) {
         if (!st || attesaBordo) return;
@@ -451,24 +451,32 @@
         const a = e.accelerationIncludingGravity;
         if (!a || a.x == null || a.y == null || a.z == null) return;
         arrivati = true;
-        const ora = performance.now(), forza = Math.hypot(a.x, a.y, a.z);
-        if (forza > 13 || forza < 6.5) {                                // scosso: qui la gravità non si legge
+        const ora = performance.now(), g9 = Math.hypot(a.x, a.y, a.z), l = e.acceleration;
+        // Quanto è scosso, senza la gravità: lo dice il telefono, o lo si ricava togliendo la media degli ultimi istanti
+        if (!media) media = { x: a.x, y: a.y, z: a.z };
+        const forza = l && l.x != null ? Math.hypot(l.x, l.y, l.z) : Math.max(0, Math.hypot(a.x - media.x, a.y - media.y, a.z - media.z) - 1);
+        for (const c of ['x', 'y', 'z']) media[c] += (a[c] - media[c]) * 0.15;
+        if (forza > COLPO_VIA) {
             scossoT = ora;
-            if (forza > COLPO_VIA && ora - colpoT > 900) colpetto(forza);
+            // le dita sullo schermo scuotono anche loro: non contano come colpetto
+            if (ora - colpoT > 900 && ora - ditoT > 700) colpetto(forza);
             return;
         }
-        if (!tilt.va || ora - scossoT < 150) return;
+        if (!tilt.va || ora - scossoT < 150 || g9 < 5) return;
         const k = IOS ? -1 : 1, gx = k * a.x, gy = k * a.y, gz = k * a.z;       // su iOS i segni sono opposti
         const o = norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
         const [sx, sy] = o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
-        const roll = -Math.asin(clamp(sx / forza, -1, 1)) * 180 / Math.PI;        // + = destra
+        const roll = -Math.asin(clamp(sx / g9, -1, 1)) * 180 / Math.PI;        // + = destra
         const pitch = Math.atan2(gz, sy) * 180 / Math.PI;                          // + = parte alta lontana da chi guarda
         if (filtro && filtro.o !== o) azzera();                                     // schermo ruotato: nuovo zero
         if (!filtro) filtro = { r: roll, p: pitch, o };
         filtro.r += (roll - filtro.r) * 0.25; filtro.p += diff(pitch, filtro.p) * 0.25;
         if (!neutro) {
-            campioni.push(1);
-            if (campioni.length >= 12) neutro = { r: filtro.r, p: filtro.p };
+            // lo zero si prende quando la mano ha finito il gesto ed è ferma; intanto si va a velocità di base
+            campioni.push({ r: filtro.r, p: filtro.p, t: ora });
+            while (ora - campioni[0].t > 350) campioni.shift();
+            const fermo = campioni.every((c) => Math.abs(c.r - filtro.r) < 2.5 && Math.abs(diff(c.p, filtro.p)) < 2.5);
+            if (ora - colpoT > 600 && ora - campioni[0].t > 280 && (fermo || ora - colpoT > 2500)) neutro = { r: filtro.r, p: filtro.p };
             return;
         }
         tilt.lato = curvaLato(filtro.r - neutro.r);
@@ -478,6 +486,7 @@
         else if (tilt.fuori && tilt.lato * tilt.fuori < 0.12) tilt.fuori = 0;
         if (st) gira();
     }
+    for (const n of ['pointerdown', 'pointerup']) addEventListener(n, () => { ditoT = performance.now(); }, true);
     const TILT = 'molmentet2_inclina';
     const ricorda = (v) => { try { localStorage.setItem(TILT, v); } catch (e) { /* senza memoria */ } };
     function spegniTilt() {
@@ -495,7 +504,7 @@
             try { ok = (await DeviceMotionEvent.requestPermission()) === 'granted'; } catch (e) { /* negato */ }
             if (!ok) { if (!zitto) stato('Il telefono non ha dato il permesso per i sensori.', 4000); return; }
         }
-        azzera(); arrivati = false; tilt.on = true; tilt.va = false;
+        azzera(); media = null; arrivati = false; tilt.on = true; tilt.va = false;
         addEventListener('devicemotion', onMoto);
         $('inclina').setAttribute('aria-pressed', 'true'); $('inclina').textContent = 'Telefono: acceso';
         if (!zitto) stato('Dai un colpetto al telefono per partire.', 5000);
