@@ -172,7 +172,7 @@
             else if (!$('stato').textContent) stato('Inclina a destra o a sinistra per scegliere la strada.', 2500);
         }
         if (modo) cammina(dt);
-        if (scivola && (scivola.t -= dt / 0.45) <= 0) scivola = null;
+        if (scivola && (scivola.t -= dt / 0.9) <= 0) scivola = null;
 
         // La mappa: sempre dritta nel verso di marcia; sterzando si piega appena, e in curva arriva un attimo dopo
         const alto = marcia + PIEGA * clamp(sgMeta / 45, -1, 1), gu = diff(alto, bussola);
@@ -256,7 +256,7 @@
         foto.aggiorna(G.posizione(g, st), marcia, vel, G.tratto(g, st, Math.max(130, vel * 6.5), sv));
     }
     function mostra() {
-        const p = G.posizione(g, st), b = vista(), k = scivola ? scivola.t * scivola.t : 0;
+        const p = G.posizione(g, st), b = vista(), k = scivola ? scivola.t * scivola.t * (3 - 2 * scivola.t) : 0;     // parte piano e arriva piano
         const ll = [p.lng + (scivola ? scivola.dlng * k : 0), p.lat + (scivola ? scivola.dlat * k : 0)];
         const firma = ll + ',' + b.toFixed(2) + segue + $('mappa').clientHeight + ',' + $('mappa').clientWidth;
         if (firma !== ultimaMappa) {                    // da fermi non si tocca la mappa: la si può spostare e ingrandire
@@ -376,7 +376,8 @@
         const s = G.vicina(g, st, dir, v);
         svolta = 0; sgMeta = 0;
         if (!s) { stato(v > 0 ? 'Qui a destra non c\'è una strada vicina.' : 'Qui a sinistra non c\'è una strada vicina.', 1800); aggiorna(); gira(); return; }
-        const da = G.posizione(g, st);
+        const da = G.posizione(g, st), k0 = scivola ? scivola.t * scivola.t * (3 - 2 * scivola.t) : 0;
+        if (scivola) { da.lat += scivola.dlat * k0; da.lng += scivola.dlng * k0; }     // salto dopo salto: si riparte da dove si vede
         st = s;
         const a = G.posizione(g, st);
         scivola = { dlat: da.lat - a.lat, dlng: da.lng - a.lng, t: 1 };
@@ -444,18 +445,19 @@
     /* ---- Inclinazione. Un colpetto fa partire, comunque si tenga il telefono: quella posizione diventa lo zero.
        Da lì: un po' in avanti si accelera, indietro si frena, di lato si gira. ---- */
     const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const COLPO_VIA = 2.5, COLPO_SALTO = 5.5;           // m/s² oltre la gravità: basta un gesto leggero
+    const COLPO_VIA = 2.5, COLPO_SALTO = 4, COLPO_MARCIA = 5.5;           // m/s² oltre la gravità: basta un gesto leggero
     const curvaLato = (d) => { const a = Math.abs(d); return a < 5 ? 0 : Math.sign(d) * Math.min(1, (a - 5) / 23); };
     // gradi in avanti rispetto allo zero -> metri al secondo in più; indietro -> quanto si frena (1 = niente, 0 = fermo)
     const curvaPiu = (d) => TILT_PIU * clamp((d - 3) / 27, 0, 1);
     const curvaFreno = (d) => clamp(1 - (-d - 12) / 14, 0, 1);      // per frenare serve un gesto chiaro
-    let colpoT = 0, scossoT = 0, ditoT = 0, media = null, neutro = null, campioni = [], filtro = null, arrivati = false;
+    let colpoT = 0, scossoT = 0, ditoT = 0, media = null, gesto = { t: 0, v: 0 }, neutro = null, campioni = [], filtro = null, arrivati = false;
     function azzera() { neutro = null; campioni = []; filtro = null; tilt.piu = 0; tilt.freno = 1; tilt.lato = 0; tilt.fuori = 0; }
-    function colpetto(forza) {
+    // lato: -1 / 0 / 1, da che parte è andato il gesto
+    function colpetto(lato) {
         if (!st || attesaBordo) return;
         colpoT = performance.now();
         if (modo && tilt.va) {
-            if (Math.abs(tilt.lato) > 0.25) salta(Math.sign(tilt.lato), marcia);      // inclinato di lato: salto sulla strada accanto
+            if (lato) { salta(lato, marcia); }                             // di lato: si scivola sulla strada accanto
             else {                                                       // dritto: una marcia in più, senza toccare lo zero
                 tilt.marcia = Math.min(MARCE.length - 1, tilt.marcia + 1);
                 if (modo.tipo !== 'tilt') { modo = { tipo: 'tilt' }; aggiorna(); }
@@ -468,6 +470,13 @@
         else parti(davanti(marcia, 60) || davanti(marcia, 181), { tipo: 'tilt' });
         sgMeta = 0;
     }
+    const giroSchermo = () => norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
+    // dagli assi del telefono a quelli dello schermo: [destra, alto] (su iOS i segni sono opposti)
+    function schermo(x, y) {
+        const k = IOS ? -1 : 1, o = giroSchermo(), gx = k * x, gy = k * y;
+        return o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
+    }
+    const rollio = (sx, tot) => -Math.asin(clamp(sx / (tot || 9.81), -1, 1)) * 180 / Math.PI;      // + = inclinato a destra
     function onMoto(e) {
         const a = e.accelerationIncludingGravity;
         if (!a || a.x == null || a.y == null || a.z == null) return;
@@ -475,21 +484,30 @@
         const ora = performance.now(), g9 = Math.hypot(a.x, a.y, a.z), l = e.acceleration;
         // Quanto è scosso, senza la gravità: lo dice il telefono, o lo si ricava togliendo la media degli ultimi istanti
         if (!media) media = { x: a.x, y: a.y, z: a.z };
-        const forza = l && l.x != null ? Math.hypot(l.x, l.y, l.z) : Math.max(0, Math.hypot(a.x - media.x, a.y - media.y, a.z - media.z) - 1);
+        const forza = l && l.x != null ? Math.hypot(l.x, l.y, l.z) : Math.max(0, Math.hypot(a.x - media.x, a.y - media.y, a.z - media.z) * 1.1 - 0.3);
+        const prima = { ...media };
         for (const c of ['x', 'y', 'z']) media[c] += (a[c] - media[c]) * 0.15;
-        // mentre si va, inclinare in fretta non è un colpetto: ne serve uno più deciso
+        // Da che parte: il telefono è già inclinato di lato, oppure lo si sta girando o spingendo di lato adesso
         const inMarcia = !!modo && tilt.va;
-        if (forza > (inMarcia ? COLPO_SALTO : COLPO_VIA)) {
+        const gv = l && l.x != null ? { x: a.x - l.x, y: a.y - l.y, z: a.z - l.z } : { ...prima };
+        if (forza > 1.2) {                                                // conta l'inizio del gesto, non il rimbalzo che segue
+            if (ora - gesto.t > 250) { const q = schermo(a.x - gv.x, a.y - gv.y)[0] / Math.hypot(a.x - gv.x, a.y - gv.y, a.z - gv.z); gesto = { t: ora, v: Math.abs(q) > 0.55 ? Math.sign(q) : 0 }; }
+            gesto.t = ora;
+        }
+        let verso = 0;
+        if (inMarcia && forza > COLPO_SALTO) {
+            const giro = neutro ? rollio(schermo(gv.x, gv.y)[0], Math.hypot(gv.x, gv.y, gv.z)) - neutro.r : 0;
+            verso = Math.abs(tilt.lato) > 0.12 ? Math.sign(tilt.lato) : l && l.x != null && Math.abs(giro) > 8 ? Math.sign(giro) : gesto.v;
+        }
+        // mentre si va, inclinare in fretta non è un colpetto: ne serve uno più deciso
+        if (forza > (!inMarcia ? COLPO_VIA : verso ? COLPO_SALTO : COLPO_MARCIA)) {
             scossoT = ora;
             // le dita sullo schermo scuotono anche loro: non contano come colpetto
-            if (ora - colpoT > (inMarcia ? 600 : 900) && ora - ditoT > 700) colpetto(forza);
+            if (ora - colpoT > (inMarcia ? 600 : 900) && ora - ditoT > 700) colpetto(verso);
             return;
         }
         if (!tilt.va || ora - scossoT < 150 || g9 < 5) return;
-        const k = IOS ? -1 : 1, gx = k * a.x, gy = k * a.y, gz = k * a.z;       // su iOS i segni sono opposti
-        const o = norm((screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0));
-        const [sx, sy] = o === 90 ? [-gy, gx] : o === 180 ? [-gx, -gy] : o === 270 ? [gy, -gx] : [gx, gy];
-        const roll = -Math.asin(clamp(sx / g9, -1, 1)) * 180 / Math.PI;        // + = destra
+        const o = giroSchermo(), gz = (IOS ? -1 : 1) * a.z, [sx, sy] = schermo(a.x, a.y), roll = rollio(sx, g9);
         const pitch = Math.atan2(gz, sy) * 180 / Math.PI;                          // + = parte alta lontana da chi guarda
         if (filtro && filtro.o !== o) azzera();                                     // schermo ruotato: nuovo zero
         if (!filtro) filtro = { r: roll, p: pitch, o };
